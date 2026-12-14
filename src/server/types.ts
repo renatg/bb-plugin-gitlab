@@ -43,7 +43,8 @@ export interface JiraIssue {
   key: string;
   summary: string;
   status: string;
-  url: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface StoredService {

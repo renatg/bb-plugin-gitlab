@@ -3,6 +3,7 @@ import type { JiraIssue } from "./types";
 export interface JiraClientOptions {
   baseUrl: string;
   token: string;
+  apiVersion?: string;
   fetch?: typeof fetch;
 }
 
@@ -12,12 +13,13 @@ export interface JiraClient {
 
 export function createJiraClient(opts: JiraClientOptions): JiraClient {
   const baseUrl = opts.baseUrl.replace(/\/+$/, "");
+  const apiVersion = opts.apiVersion ?? "2";
   const fetchImpl = opts.fetch ?? ((...args: Parameters<typeof fetch>) => fetch(...args));
 
   return {
     async getIssue(key: string): Promise<JiraIssue | null> {
       const res = await fetchImpl(
-        `${baseUrl}/rest/api/3/issue/${encodeURIComponent(key)}?fields=summary,status`,
+        `${baseUrl}/rest/api/${apiVersion}/issue/${encodeURIComponent(key)}?fields=summary,status,created,updated`,
         {
           headers: {
             Authorization: `Bearer ${opts.token}`,
@@ -29,13 +31,19 @@ export function createJiraClient(opts: JiraClientOptions): JiraClient {
       if (!res.ok) throw new Error(`Jira request failed (${res.status})`);
       const body = (await res.json()) as {
         key: string;
-        fields: { summary?: string; status?: { name?: string } };
+        fields: {
+          summary?: string;
+          status?: { name?: string };
+          created?: string;
+          updated?: string;
+        };
       };
       return {
         key: body.key,
         summary: body.fields?.summary ?? "",
         status: body.fields?.status?.name ?? "",
-        url: `${baseUrl}/browse/${body.key}`,
+        createdAt: body.fields?.created ?? "",
+        updatedAt: body.fields?.updated ?? "",
       };
     },
   };

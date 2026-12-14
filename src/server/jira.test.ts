@@ -2,20 +2,54 @@ import { describe, expect, test } from "vitest";
 import { createJiraClient } from "./jira";
 
 describe("createJiraClient", () => {
-  test("getIssue возвращает key/summary/status/url", async () => {
-    const fetch = async () =>
-      new Response(
-        JSON.stringify({ key: "IND2-123", fields: { summary: "Fix thing", status: { name: "In Progress" } } }),
+  test("getIssue ходит на /rest/api/2/ и возвращает key/summary/status/createdAt/updatedAt", async () => {
+    let url = "";
+    const fetch = async (u: string) => {
+      url = u;
+      return new Response(
+        JSON.stringify({
+          key: "IND2-123",
+          fields: {
+            summary: "Fix thing",
+            status: { name: "In Progress" },
+            created: "2026-01-01T10:00:00.000+0000",
+            updated: "2026-02-02T11:00:00.000+0000",
+          },
+        }),
         { status: 200, headers: { "content-type": "application/json" } },
       );
+    };
     const c = createJiraClient({ baseUrl: "https://jira.example.com", token: "tok", fetch });
     const issue = await c.getIssue("IND2-123");
+    expect(url).toBe(
+      "https://jira.example.com/rest/api/2/issue/IND2-123?fields=summary,status,created,updated",
+    );
     expect(issue).toEqual({
       key: "IND2-123",
       summary: "Fix thing",
       status: "In Progress",
-      url: "https://jira.example.com/browse/IND2-123",
+      createdAt: "2026-01-01T10:00:00.000+0000",
+      updatedAt: "2026-02-02T11:00:00.000+0000",
     });
+  });
+
+  test("apiVersion передан явно — ходит на указанную версию", async () => {
+    let url = "";
+    const fetch = async (u: string) => {
+      url = u;
+      return new Response(
+        JSON.stringify({ key: "IND2-123", fields: { summary: "s", status: { name: "Done" } } }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    };
+    const c = createJiraClient({
+      baseUrl: "https://jira.example.com",
+      token: "tok",
+      apiVersion: "3",
+      fetch,
+    });
+    await c.getIssue("IND2-123");
+    expect(url).toContain("/rest/api/3/issue/IND2-123");
   });
 
   test("404 возвращает null", async () => {
