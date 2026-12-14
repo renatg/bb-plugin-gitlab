@@ -12,7 +12,8 @@ export async function executeHttpGet(
   url: string,
   headers: Record<string, string>,
   fetchImpl: typeof fetch = fetch,
+  signal?: AbortSignal,
 ): Promise<HttpGetResult> {
-  const res = await fetchImpl(url, { headers });
+  const res = await fetchImpl(url, { headers, ...(signal ? { signal } : {}) });
   return { status: res.status, body: await res.text() };
 }

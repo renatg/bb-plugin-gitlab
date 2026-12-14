@@ -58,8 +58,23 @@ export function createPlugin(factories?: Partial<ClientFactories>) {
     const store = createStore(db);
 
     const hostClient = bb.hosts.experimental_client({ contract: hostContract });
+
+    async function activeHostIds(): Promise<Set<string>> {
+      const list = await bb.sdk.hosts.list();
+      return new Set(
+        list
+          .filter((h) => h.lifecycle.phase === "active")
+          .map((h) => h.id),
+      );
+    }
+
     const storedHost = await bb.storage.kv.get<string>(HOST_KEY);
     let selectedHost = typeof storedHost === "string" ? storedHost : "";
+    // Если сохранённая машина уже недоступна (удалена/приостановлена), не
+    // оставляем плагин навсегда сломанным — возвращаемся на сервер.
+    if (selectedHost !== "" && !(await activeHostIds()).has(selectedHost)) {
+      selectedHost = "";
+    }
 
     async function currentSettings(): Promise<Settings> {
       // settings.get() — load-safe; в handlers читаем заново для свежести.
@@ -177,6 +192,9 @@ export function createPlugin(factories?: Partial<ClientFactories>) {
         };
       },
       async setHost({ hostId }) {
+        if (hostId !== "" && !(await activeHostIds()).has(hostId)) {
+          throw new Error(`машина ${hostId} недоступна`);
+        }
         selectedHost = hostId;
         await bb.storage.kv.set(HOST_KEY, hostId);
         return { hostId };

@@ -19,4 +19,15 @@ describe("executeHttpGet", () => {
     expect(res.status).toBe(404);
     expect(res.body).toBe("nope");
   });
+
+  test("пробрасывает AbortSignal в fetch", async () => {
+    const controller = new AbortController();
+    const seen: (RequestInit | undefined)[] = [];
+    const fetchWithSignal: typeof fetch = async (_input, init) => {
+      seen.push(init);
+      return new Response("x", { status: 200 });
+    };
+    await executeHttpGet("ok", {}, fetchWithSignal, controller.signal);
+    expect(seen[0]?.signal).toBe(controller.signal);
+  });
 });

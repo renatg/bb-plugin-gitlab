@@ -203,4 +203,37 @@ describe("host selection", () => {
     expect(json).not.toContain("tok");
     expect(json).not.toContain("jtok");
   });
+
+  test("setHost на недоступную машину отклоняется и не сохраняет выбор", async () => {
+    const h = await hostWithDefaultClients({
+      hostList: [makeHostResponse({ id: "h1", name: "machine" })],
+    });
+    await expect(h.behavior.callRpc("setHost", { hostId: "missing" })).rejects.toThrow();
+    expect(((await h.behavior.callRpc("hosts", null)) as { hostId: string }).hostId).toBe("");
+  });
+
+  test("недоступная машина → refresh пробрасывает ошибку, а не молчит", async () => {
+    const h = await hostWithDefaultClients({
+      hostList: [makeHostResponse({ id: "h1", name: "machine" })],
+      callHostRpc: () => {
+        throw new Error("host down");
+      },
+    });
+    await h.behavior.callRpc("setHost", { hostId: "h1" });
+    await expect(h.behavior.callRpc("refresh", {})).rejects.toThrow();
+  });
+
+  test("сохранённая в kv неактивная машина сбрасывается на сервер при загрузке", async () => {
+    const fake = createFakePluginHost({
+      pluginId: "gitlab",
+      settings: SETTINGS,
+      experimental_callHostRpc: () => ({ status: 200, body: "{}" }),
+    });
+    const { bb, harness } = fake;
+    await bb.storage.kv.set("host", "gone");
+    harness.sdk.stub("hosts.list", async () => [makeHostResponse({ id: "h1", name: "machine" })]);
+    const plugin = createPlugin();
+    await plugin(bb);
+    expect(((await harness.behavior.callRpc("hosts", null)) as { hostId: string }).hostId).toBe("");
+  });
 });
