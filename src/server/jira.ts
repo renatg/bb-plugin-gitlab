@@ -11,6 +11,23 @@ export interface JiraClient {
   getIssue(key: string): Promise<JiraIssue | null>;
 }
 
+export function cacheJiraLookups(jira: JiraClient): JiraClient {
+  const issues = new Map<string, Promise<JiraIssue | null>>();
+  return {
+    getIssue(key) {
+      const cached = issues.get(key);
+      if (cached) return cached;
+
+      const lookup = jira.getIssue(key).catch((error) => {
+        issues.delete(key);
+        throw error;
+      });
+      issues.set(key, lookup);
+      return lookup;
+    },
+  };
+}
+
 export function createJiraClient(opts: JiraClientOptions): JiraClient {
   const baseUrl = opts.baseUrl.replace(/\/+$/, "");
   const apiVersion = opts.apiVersion ?? "2";

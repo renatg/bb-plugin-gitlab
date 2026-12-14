@@ -1,6 +1,6 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { createGitLabClient, type GitLabClient } from "./src/server/gitlab";
-import { createJiraClient, type JiraClient } from "./src/server/jira";
+import { cacheJiraLookups, createJiraClient, type JiraClient } from "./src/server/jira";
 import { hostContract } from "./src/server/hostContract";
 import { makeRemoteFetch } from "./src/server/remoteFetch";
 import { rpcContract } from "./src/server/rpcContract";
@@ -114,7 +114,8 @@ export function createPlugin(factories?: Partial<ClientFactories>) {
     }
 
     async function refresh(section?: string) {
-      const { gitlab, jira, keyPattern, periodDays } = await buildClients();
+      const { gitlab, jira: jiraClient, keyPattern, periodDays } = await buildClients();
+      const jira = cacheJiraLookups(jiraClient);
       const s = await currentSettings();
 
       const discovered = await discoverServices(gitlab, s.gitopsProject);

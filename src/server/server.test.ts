@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { createFakePluginHost, makeHostResponse } from "@get-bb/plugin-sdk/testing";
 import { createPlugin } from "../../server";
 import type { GitLabClient } from "./gitlab";
@@ -107,6 +107,32 @@ describe("refresh and cached services", () => {
   const serviceKey = "external-services/services/demo";
   const serviceFile = { type: "blob" as const, path: `${serviceKey}/values.yaml.gotmpl`, name: "values.yaml.gotmpl" };
   const commit = { id: "abcdef0", short_id: "abcdef0", title: "", parent_ids: [], created_at: new Date().toISOString() };
+
+  test("запрашивает повторяющийся ключ Jira один раз за обновление, включая 404", async () => {
+    const anotherServiceKey = "external-services/services/another";
+    const getIssue = vi.fn(async () => null);
+    const h = await host(stubGitlab({
+      getRepositoryTree: async () => [
+        serviceFile,
+        { ...serviceFile, path: `${anotherServiceKey}/values.yaml.gotmpl` },
+      ],
+      getRawFile: async () => `image: r/demo:${commit.id}`,
+      getCommit: async () => ({ ...commit, message: "" }),
+      listCommits: async () => [
+        { ...commit, message: "IND2-1" },
+        { ...commit, id: "abcdef1", message: "IND2-1" },
+      ],
+    }), { getIssue });
+    await h.behavior.callRpc("refresh", {});
+    await h.behavior.callRpc("setMapping", { serviceKey, sourceRepo: "group/repo" });
+    await h.behavior.callRpc("setMapping", { serviceKey: anotherServiceKey, sourceRepo: "group/another" });
+
+    await h.behavior.callRpc("refresh", {});
+    expect(getIssue).toHaveBeenCalledExactlyOnceWith("IND2-1");
+
+    await h.behavior.callRpc("refresh", {});
+    expect(getIssue.mock.calls).toEqual([["IND2-1"], ["IND2-1"]]);
+  });
 
   test("ошибка Jira отклоняет refresh и сохраняет дату последнего успешного обновления", async () => {
     let jiraAvailable = false;

@@ -1,4 +1,4 @@
-import type { GitLabClient } from "./gitlab";
+import { GitLabHttpError, type GitLabClient } from "./gitlab";
 import { parseImages, decomposeTag } from "./images";
 import type { JiraClient } from "./jira";
 import { extractJiraKeys } from "./keys";
@@ -13,6 +13,8 @@ export interface DiscoveredService {
 }
 
 const SECTIONS = ["external-services", "dedicated-services"] as const;
+const MERGE_REQUEST_REFERENCE = /^See merge request (?:[^\s!]+)?!(\d+)[^\S\n]*$/m;
+const TASK_SCAN_VERSION = 1;
 
 /** Каталог сервиса деплой-проекта, где section — первый сегмент пути ключа. */
 function serviceKeyOf(valuesPath: string): { section: string; key: string; name: string } {
@@ -93,22 +95,23 @@ export async function collectTasksFromCommits(
 ): Promise<CollectedTask[]> {
   const out: CollectedTask[] = [];
   for (const c of commits) {
-    const texts: string[] = [c.message];
-    let mrs: { iid: number; title: string; description: string | null }[] = [];
-    if (c.parent_ids.length > 1) {
-      mrs = await gitlab.getMergeRequestsForCommit(sourceRepo, c.id);
+    const keys = new Map<string, number | null>(
+      extractJiraKeys(`${c.message}\n${c.title}`, keyPattern).map((key) => [key, null]),
+    );
+    const mrReference = MERGE_REQUEST_REFERENCE.exec(c.message);
+    if (c.parent_ids.length > 1 || mrReference) {
+      const mrs = await gitlab.getMergeRequestsForCommit(sourceRepo, c.id);
+      const referencedIid = mrReference ? Number(mrReference[1]) : null;
       for (const mr of mrs) {
-        texts.push(mr.title, mr.description ?? "");
+        if (referencedIid !== null && mr.iid !== referencedIid) continue;
+        for (const key of extractJiraKeys(`${mr.title}\n${mr.description ?? ""}`, keyPattern)) {
+          if (keys.get(key) == null) keys.set(key, mr.iid);
+        }
       }
     }
 
-    const seen = new Set<string>();
-    for (const key of extractJiraKeys(texts.join("\n"), keyPattern)) {
-      if (seen.has(key)) continue;
-      seen.add(key);
-      // mrIid — первый MR-контекст, где этот ключ встретился; иначе null.
-      const mrIid = mrs.length > 0 ? mrs[0].iid : null;
-      out.push({ jiraKey: key, commitSha: c.id, mrIid, deployedAt: c.created_at });
+    for (const [jiraKey, mrIid] of keys) {
+      out.push({ jiraKey, commitSha: c.id, mrIid, deployedAt: c.created_at });
     }
   }
   return out;
@@ -120,6 +123,21 @@ export interface SyncOpts {
   periodDays: number;
   keyPattern: RegExp;
   now?: Date;
+}
+
+async function listCommitsSince(
+  gitlab: GitLabClient,
+  sourceRepo: string,
+  refName: string,
+  since: string,
+): Promise<Commit[]> {
+  const perPage = 100;
+  const commits: Commit[] = [];
+  for (let page = 1; ; page += 1) {
+    const batch = await gitlab.listCommits(sourceRepo, { refName, since, perPage, page });
+    commits.push(...batch);
+    if (batch.length < perPage) return commits;
+  }
 }
 
 export async function syncService(
@@ -142,36 +160,25 @@ export async function syncService(
   if (!resolved) return { added: 0 };
 
   const cursor = store.getSyncCursor(opts.service.key);
+  // Курсоры старой версии требуют одного повторного прохода за настроенный период.
+  const previousSha = cursor?.scanVersion === TASK_SCAN_VERSION ? cursor.commitSha : null;
+  if (previousSha === resolved.sha) return { added: 0 };
 
-  // 2. Страничный обход коммитов default-ветки от задеплоенного commit.
-  const commits: Commit[] = [];
-  let page = 1;
-  // Если курсор есть и он == задеплоенному коммиту, ничего не делаем.
-  if (cursor && cursor.commitSha === resolved.sha) return { added: 0 };
-
-  while (true) {
-    const batch = await gitlab.listCommits(opts.sourceRepo, {
-      refName: resolved.sha,
-      since: since.toISOString(),
-      perPage: 100,
-      page,
-    });
-    if (batch.length === 0) break;
-    commits.push(...batch);
-    if (batch.length < 100) break;
-    page += 1;
+  const ref = previousSha ? `${previousSha}..${resolved.sha}` : resolved.sha;
+  let commits: Commit[];
+  try {
+    commits = await listCommitsSince(gitlab, opts.sourceRepo, ref, since.toISOString());
+  } catch (error) {
+    // Предыдущий SHA может стать недоступен после переписывания истории.
+    if (!previousSha || !(error instanceof GitLabHttpError) || ![400, 404].includes(error.status)) {
+      throw error;
+    }
+    commits = await listCommitsSince(gitlab, opts.sourceRepo, resolved.sha, since.toISOString());
   }
 
-  // 3. Останавливаемся на курсоре (инкремент): коммиты новее курсора уже обработаны.
-  const until: Commit[] = [];
-  for (const c of commits) {
-    if (cursor && c.id === cursor.commitSha) break;
-    until.push(c);
-  }
+  const collected = await collectTasksFromCommits(gitlab, opts.sourceRepo, commits, opts.keyPattern);
 
-  const collected = await collectTasksFromCommits(gitlab, opts.sourceRepo, until, opts.keyPattern);
-
-  // 4. Обогащаем из Jira и пишем в store.
+  // Обогащаем из Jira и пишем в store.
   const tasks: PublishedTask[] = [];
   for (const col of collected) {
     const issue = await jira.getIssue(col.jiraKey);
@@ -191,6 +198,7 @@ export async function syncService(
   store.setSyncCursor(opts.service.key, {
     commitSha: resolved.sha,
     syncedAt: now.toISOString(),
+    scanVersion: TASK_SCAN_VERSION,
   });
 
   return { added: tasks.length };

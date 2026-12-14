@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import {
   collectTasksFromCommits,
   discoverServices,
@@ -6,7 +6,7 @@ import {
   resolveDeployedCommit,
   syncService,
 } from "./sync";
-import type { GitLabClient } from "./gitlab";
+import { GitLabHttpError, type GitLabClient } from "./gitlab";
 import type { JiraClient } from "./jira";
 import type { Store } from "./store";
 import type { Commit, PublishedTask, TreeEntry } from "./types";
@@ -156,15 +156,38 @@ describe("collectTasksFromCommits", () => {
     const tasks = await collectTasksFromCommits(gitlab, "repo", commits, /IND2-\d+/g);
     expect(tasks.filter((t) => t.jiraKey === "IND2-7").length).toBe(1);
   });
+
+  test("по ссылке из squash-коммита ищет ключи в MR и связывает их с нужным MR", async () => {
+    const getMergeRequestsForCommit = vi.fn(async () => [
+      { iid: 10, title: "Другая задача IND2-4", description: null },
+      { iid: 11, title: "Доработка", description: "Закрывает IND2-2" },
+    ]);
+    const tasks = await collectTasksFromCommits(
+      { getMergeRequestsForCommit } as unknown as GitLabClient,
+      "group/repo",
+      [
+        commit({ id: "squash", title: "IND2-1", message: "Body\n\nSee merge request group/repo!11", parent_ids: ["a"] }),
+        commit({ id: "plain", message: "IND2-3", parent_ids: ["a"] }),
+      ],
+      /IND2-\d+/g,
+    );
+
+    expect(getMergeRequestsForCommit.mock.calls).toEqual([["group/repo", "squash"]]);
+    expect(tasks).toMatchObject([
+      { jiraKey: "IND2-1", commitSha: "squash", mrIid: null },
+      { jiraKey: "IND2-2", commitSha: "squash", mrIid: 11 },
+      { jiraKey: "IND2-3", commitSha: "plain", mrIid: null },
+    ]);
+  });
 });
 
 describe("syncService", () => {
-  function makeStore(cursorSha: string | null) {
+  function makeStore(cursorSha: string | null, scanVersion = 1) {
     const mem = new Map<string, unknown>();
     const tasks: unknown[] = [];
     const store = {
       getSyncCursor: () =>
-        cursorSha ? { commitSha: cursorSha, syncedAt: "2026-01-01T00:00:00Z" } : null,
+        cursorSha ? { commitSha: cursorSha, syncedAt: "2026-01-01T00:00:00Z", scanVersion } : null,
       setSyncCursor: (k: string, c: unknown) => void mem.set(`cursor:${k}`, c),
       upsertTasks: (t: unknown[]) => tasks.push(...t),
     } as unknown as Store;
@@ -235,14 +258,15 @@ describe("syncService", () => {
     expect(mem.get("cursor:k1")).toBeUndefined();
   });
 
-  test("инкремент: коммит продвинулся → обрабатываются только коммиты до курсора", async () => {
+  test("инкремент запрашивает у GitLab только разницу между курсором и деплоем", async () => {
     const { store, tasks } = makeStore(FULL_B);
+    const listCommits = vi.fn(async () => [
+      commit({ id: FULL_A, message: "fix IND2-1" }),
+      commit({ id: "older-merged-commit", message: "fix IND2-3", created_at: "2025-12-30T00:00:00Z" }),
+    ]);
     const gitlab = {
       getCommit: async (_p: string, sha: string) => commitBySha[sha],
-      listCommits: async () => [
-        commit({ id: FULL_A, message: "fix IND2-1" }),
-        commit({ id: FULL_B, message: "fix IND2-3" }),
-      ],
+      listCommits,
       getMergeRequestsForCommit: async () => [],
     } as unknown as GitLabClient;
     const jira = {
@@ -262,9 +286,41 @@ describe("syncService", () => {
       keyPattern: /IND2-\d+/g,
     });
 
-    // только IND2-1 (новый коммит), IND2-3 на курсоре не обрабатывается
-    expect(tasks).toHaveLength(1);
-    expect((tasks[0] as { jiraKey: string }).jiraKey).toBe("IND2-1");
+    expect(listCommits).toHaveBeenCalledExactlyOnceWith("repo", expect.objectContaining({
+      refName: `${FULL_B}..${FULL_A}`,
+      page: 1,
+    }));
+    expect(tasks).toMatchObject([{ jiraKey: "IND2-1" }, { jiraKey: "IND2-3" }]);
+  });
+
+  test.each([
+    { cursorSha: FULL_A, scanVersion: 0, expectedRefs: [FULL_A] },
+    { cursorSha: FULL_B, scanVersion: 1, expectedRefs: [`${FULL_B}..${FULL_A}`, FULL_A] },
+  ])("перечитывает период при старой версии поиска или недоступном диапазоне ($scanVersion)", async ({
+    cursorSha,
+    scanVersion,
+    expectedRefs,
+  }) => {
+    const { store, mem } = makeStore(cursorSha, scanVersion);
+    const refs: string[] = [];
+    const gitlab = {
+      getCommit: async () => commitBySha["687b98c9"],
+      listCommits: async (_repo: string, { refName }: { refName: string }) => {
+        refs.push(refName);
+        if (refName !== FULL_A) throw new GitLabHttpError(404, "Commit range not found");
+        return [commit({ id: FULL_A, message: "IND2-1" })];
+      },
+    } as unknown as GitLabClient;
+
+    await syncService(gitlab, { getIssue: async () => null }, store, {
+      service: { key: "k1", section: "s", name: "n", imageTags: ["687b98c9"], sourceRepo: "repo" },
+      sourceRepo: "repo",
+      periodDays: 90,
+      keyPattern: /IND2-\d+/g,
+    });
+
+    expect(refs).toEqual(expectedRefs);
+    expect(mem.get("cursor:k1")).toMatchObject({ commitSha: FULL_A, scanVersion: 1 });
   });
 
   test("getIssue 404 → задача пишется с пустыми title/status/датами", async () => {

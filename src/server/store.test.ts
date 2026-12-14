@@ -84,6 +84,13 @@ describe("published_tasks", () => {
     expect(t.status).toBe("Done");
     expect(t.updatedAt).toBe("2026-02-02T00:00:00Z");
   });
+
+  test("повторный обход уточняет MR и сохраняет метаданные недоступной задачи", () => {
+    const store = createStore(db);
+    store.upsertTasks([task({ mrIid: 10 })]);
+    store.upsertTasks([task({ mrIid: 12, title: "", status: "", createdAt: "", updatedAt: "" })]);
+    expect(store.listTasks("k1")).toEqual([task({ mrIid: 12 })]);
+  });
 });
 
 describe("migrate добавление колонок", () => {
@@ -98,6 +105,12 @@ describe("migrate добавление колонок", () => {
         source_repo TEXT
       );
       INSERT INTO services VALUES ('k1', 's', 'n', '[]', 'group/repo');
+      CREATE TABLE sync_cursor (
+        service_key TEXT PRIMARY KEY,
+        commit_sha TEXT NOT NULL,
+        synced_at TEXT NOT NULL
+      );
+      INSERT INTO sync_cursor VALUES ('k1', 'abc', '2026-01-01T00:00:00Z');
       CREATE TABLE published_tasks (
         service_key TEXT NOT NULL,
         jira_key TEXT NOT NULL,
@@ -126,6 +139,7 @@ describe("migrate добавление колонок", () => {
     expect(row.created_at).toBe("");
     expect(row.updated_at).toBe("");
     expect(createStore(raw).listServices()).toMatchObject([{ key: "k1", sourceRepo: "group/repo" }]);
+    expect(createStore(raw).getSyncCursor("k1")).toMatchObject({ commitSha: "abc", scanVersion: 0 });
   });
 });
 
@@ -133,7 +147,8 @@ describe("sync_cursor", () => {
   test("getSyncCursor/setSyncCursor round-trip", () => {
     const store = createStore(db);
     expect(store.getSyncCursor("k1")).toBeNull();
-    store.setSyncCursor("k1", { commitSha: "abc", syncedAt: "2026-01-01T00:00:00Z" });
-    expect(store.getSyncCursor("k1")).toEqual({ commitSha: "abc", syncedAt: "2026-01-01T00:00:00Z" });
+    const cursor = { commitSha: "abc", syncedAt: "2026-01-01T00:00:00Z", scanVersion: 1 };
+    store.setSyncCursor("k1", cursor);
+    expect(store.getSyncCursor("k1")).toEqual(cursor);
   });
 });

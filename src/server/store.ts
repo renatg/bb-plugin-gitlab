@@ -29,7 +29,8 @@ export function migrate(db: Database.Database): void {
     CREATE TABLE IF NOT EXISTS sync_cursor (
       service_key TEXT PRIMARY KEY,
       commit_sha TEXT NOT NULL,
-      synced_at TEXT NOT NULL
+      synced_at TEXT NOT NULL,
+      scan_version INTEGER NOT NULL DEFAULT 0
     );
   `);
 
@@ -42,6 +43,9 @@ export function migrate(db: Database.Database): void {
   }
   if (!hasColumn(db, "services", "active")) {
     db.exec(`ALTER TABLE services ADD COLUMN active INTEGER NOT NULL DEFAULT 1`);
+  }
+  if (!hasColumn(db, "sync_cursor", "scan_version")) {
+    db.exec(`ALTER TABLE sync_cursor ADD COLUMN scan_version INTEGER NOT NULL DEFAULT 0`);
   }
 }
 
@@ -115,10 +119,11 @@ export function createStore(db: Database.Database): Store {
     VALUES
       (@serviceKey, @jiraKey, @commitSha, @mrIid, @deployedAt, @title, @status, @createdAt, @updatedAt)
     ON CONFLICT(service_key, jira_key, commit_sha) DO UPDATE SET
-      title = excluded.title,
-      status = excluded.status,
-      created_at = excluded.created_at,
-      updated_at = excluded.updated_at
+      mr_iid = excluded.mr_iid,
+      title = COALESCE(NULLIF(excluded.title, ''), published_tasks.title),
+      status = COALESCE(NULLIF(excluded.status, ''), published_tasks.status),
+      created_at = COALESCE(NULLIF(excluded.created_at, ''), published_tasks.created_at),
+      updated_at = COALESCE(NULLIF(excluded.updated_at, ''), published_tasks.updated_at)
   `);
 
   const selectTasks = `SELECT service_key, jira_key, commit_sha, mr_iid, deployed_at, title, status, created_at, updated_at
@@ -128,14 +133,15 @@ export function createStore(db: Database.Database): Store {
   const listTasksSinceStmt = db.prepare(`${selectTasks} AND deployed_at >= ? ${taskOrder}`);
 
   const getCursorStmt = db.prepare(
-    `SELECT commit_sha, synced_at FROM sync_cursor WHERE service_key = ?`,
+    `SELECT commit_sha, synced_at, scan_version FROM sync_cursor WHERE service_key = ?`,
   );
   const setCursorStmt = db.prepare(`
-    INSERT INTO sync_cursor (service_key, commit_sha, synced_at)
-    VALUES (@serviceKey, @commitSha, @syncedAt)
+    INSERT INTO sync_cursor (service_key, commit_sha, synced_at, scan_version)
+    VALUES (@serviceKey, @commitSha, @syncedAt, @scanVersion)
     ON CONFLICT(service_key) DO UPDATE SET
       commit_sha = excluded.commit_sha,
-      synced_at = excluded.synced_at
+      synced_at = excluded.synced_at,
+      scan_version = excluded.scan_version
   `);
 
   const toService = (row: ServiceRow): StoredService => ({
@@ -212,9 +218,13 @@ export function createStore(db: Database.Database): Store {
 
     getSyncCursor(serviceKey) {
       const row = getCursorStmt.get(serviceKey) as
-        | { commit_sha: string; synced_at: string }
+        | { commit_sha: string; synced_at: string; scan_version: number }
         | undefined;
-      return row ? { commitSha: row.commit_sha, syncedAt: row.synced_at } : null;
+      return row ? {
+        commitSha: row.commit_sha,
+        syncedAt: row.synced_at,
+        scanVersion: row.scan_version,
+      } : null;
     },
 
     setSyncCursor(serviceKey, cursor) {
@@ -222,6 +232,7 @@ export function createStore(db: Database.Database): Store {
         serviceKey,
         commitSha: cursor.commitSha,
         syncedAt: cursor.syncedAt,
+        scanVersion: cursor.scanVersion,
       });
     },
   };

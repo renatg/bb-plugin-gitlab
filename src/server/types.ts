@@ -70,4 +70,5 @@ export interface PublishedTask {
 export interface SyncCursor {
   commitSha: string;
   syncedAt: string;
+  scanVersion: number;
 }
