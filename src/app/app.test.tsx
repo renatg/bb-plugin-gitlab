@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, test } from "vitest";
+import { fireEvent } from "@testing-library/react";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 
 const mounted: { lifecycle: { unmount: () => void } }[] = [];
@@ -92,5 +93,30 @@ describe("DeployPanel", () => {
     const tab = await slot.findByRole("button", { name: /Маппинг/i });
     tab.click();
     await slot.findByText("n");
+  });
+
+  test("селектор машины отображает список и вызывает setHost при смене", async () => {
+    const setCalls: string[] = [];
+    const rpc = {
+      list: () => listResult,
+      hosts: () => ({
+        hosts: [
+          { id: "h1", name: "work-machine", connected: true },
+          { id: "h2", name: "offline", connected: false },
+        ],
+        hostId: "",
+      }),
+      setHost: ({ hostId }: { hostId: string }) => {
+        setCalls.push(hostId);
+        return { hostId };
+      },
+    };
+    const slot = await render(rpc);
+
+    await slot.findByText("Сервер плагина (по умолчанию)");
+    await slot.findByText(/не в сети/);
+    const select = await slot.findByRole("combobox", { name: "Машина для запросов" });
+    fireEvent.change(select, { target: { value: "h1" } });
+    expect(setCalls).toContain("h1");
   });
 });

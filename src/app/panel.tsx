@@ -1,11 +1,13 @@
 import { useState } from "react";
 import { ServicesView } from "./ServicesView";
 import { MappingView } from "./MappingView";
+import { useHosts } from "./useHosts";
 
 export type DeployTab = "services" | "mapping";
 
 export function DeployPanel() {
   const [tabId, setTabId] = useState<DeployTab>("services");
+  const { hosts, hostId, changeHost } = useHosts();
 
   return (
     <div className="h-full min-h-0 flex-1 overflow-y-auto">
@@ -27,6 +29,20 @@ export function DeployPanel() {
           >
             Маппинг
           </button>
+          <select
+            aria-label="Машина для запросов"
+            className="ml-auto rounded-md border border-input bg-transparent px-2 py-1.5 text-sm"
+            value={hostId}
+            onChange={(e) => changeHost(e.target.value)}
+          >
+            <option value="">Сервер плагина (по умолчанию)</option>
+            {(hosts ?? []).map((h) => (
+              <option key={h.id} value={h.id}>
+                {h.name || h.id}
+                {h.connected ? "" : " (не в сети)"}
+              </option>
+            ))}
+          </select>
         </div>
 
         {tabId === "services" ? <ServicesView /> : <MappingView />}
