@@ -1,6 +1,8 @@
 import type Database from "better-sqlite3";
-import { DEFAULT_ENVIRONMENT, type Environment } from "../environments";
+import { DEFAULT_ENVIRONMENT, ENVIRONMENTS, type Environment } from "../environments";
 import type { Deployment, PublishedTask, StoredService, SyncCursor } from "./types";
+
+const HISTORY_TABLES = ["published_tasks", "deployment_tasks", "sync_cursor"] as const;
 
 export function migrate(db: Database.Database): void {
   db.transaction(() => {
@@ -24,10 +26,13 @@ export function migrate(db: Database.Database): void {
         section TEXT NOT NULL,
         name TEXT NOT NULL,
         image_tags TEXT NOT NULL,
-        source_repo TEXT,
         active INTEGER NOT NULL DEFAULT 1,
         last_refreshed_at TEXT,
         PRIMARY KEY (environment, key)
+      );
+      CREATE TABLE IF NOT EXISTS service_mappings (
+        service_key TEXT PRIMARY KEY NOT NULL,
+        source_repo TEXT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS published_tasks (
         environment TEXT NOT NULL DEFAULT 'dev',
@@ -66,7 +71,10 @@ export function migrate(db: Database.Database): void {
       );
     `);
 
-    if (!legacy) return;
+    if (!legacy) {
+      migrateEnvironmentMappings(db);
+      return;
+    }
 
     const active = hasColumn(db, "legacy_services", "active") ? "active" : "1";
     const refreshed = hasColumn(db, "legacy_services", "last_refreshed_at") ? "last_refreshed_at" : "NULL";
@@ -75,8 +83,10 @@ export function migrate(db: Database.Database): void {
     const version = hasColumn(db, "legacy_sync_cursor", "scan_version") ? "scan_version" : "0";
     const ref = hasColumn(db, "legacy_sync_cursor", "gitops_ref") ? "gitops_ref" : "NULL";
     db.exec(`
-      INSERT INTO services (key, section, name, image_tags, source_repo, active, last_refreshed_at)
-      SELECT key, section, name, image_tags, source_repo, ${active}, ${refreshed} FROM legacy_services;
+      INSERT INTO services (key, section, name, image_tags, active, last_refreshed_at)
+      SELECT key, section, name, image_tags, ${active}, ${refreshed} FROM legacy_services;
+      INSERT INTO service_mappings (service_key, source_repo)
+      SELECT key, source_repo FROM legacy_services WHERE source_repo IS NOT NULL;
       INSERT INTO published_tasks
         (service_key, jira_key, commit_sha, mr_iid, deployed_at, title, status, created_at, updated_at, link)
       SELECT service_key, jira_key, commit_sha, mr_iid, deployed_at, title, status, ${created}, ${updated}, link
@@ -95,6 +105,32 @@ export function migrate(db: Database.Database): void {
       `);
     }
   })();
+}
+
+function migrateEnvironmentMappings(db: Database.Database): void {
+  if (!hasColumn(db, "services", "source_repo")) return;
+
+  const priority = ENVIRONMENTS.map((environment, index) => `WHEN '${environment}' THEN ${index}`).join(" ");
+  db.exec(`
+    INSERT OR IGNORE INTO service_mappings (service_key, source_repo)
+    SELECT key, source_repo
+    FROM services
+    WHERE source_repo IS NOT NULL
+    ORDER BY CASE environment ${priority} END, environment;
+  `);
+
+  for (const table of HISTORY_TABLES) {
+    db.exec(`
+      DELETE FROM ${table}
+      WHERE (environment, service_key) IN (
+        SELECT s.environment, s.key
+        FROM services s
+        JOIN service_mappings m ON m.service_key = s.key
+        WHERE s.source_repo IS NOT m.source_repo
+      );
+    `);
+  }
+  db.exec("ALTER TABLE services DROP COLUMN source_repo");
 }
 
 function hasColumn(db: Database.Database, table: string, column: string): boolean {
@@ -153,30 +189,35 @@ export function createStore(db: Database.Database, environment: Environment = DE
   const deactivateServicesStmt = db.prepare(`UPDATE services SET active = 0 WHERE environment = @environment AND active = 1`);
 
   const listServicesStmt = db.prepare(
-    `SELECT key, section, name, image_tags, source_repo, last_refreshed_at
-     FROM services WHERE environment = @environment AND active = 1 ORDER BY section, name`,
+    `SELECT s.key, s.section, s.name, s.image_tags, m.source_repo, s.last_refreshed_at
+     FROM services s LEFT JOIN service_mappings m ON m.service_key = s.key
+     WHERE s.environment = @environment AND s.active = 1 ORDER BY s.section, s.name`,
   );
   const setLastRefreshedStmt = db.prepare(
     `UPDATE services SET last_refreshed_at = @lastRefreshedAt WHERE environment = @environment AND key = @serviceKey`,
   );
 
-  const setMappingStmt = db.prepare(
-    `UPDATE services SET source_repo = @source_repo
-     WHERE environment = @environment AND key = @key AND source_repo IS NOT @source_repo`,
-  );
-  const deleteTasksStmt = db.prepare(`DELETE FROM published_tasks WHERE environment = @environment AND service_key = @serviceKey`);
-  const deleteDeploymentsStmt = db.prepare(`DELETE FROM deployment_tasks WHERE environment = @environment AND service_key = @serviceKey`);
-  const deleteCursorStmt = db.prepare(`DELETE FROM sync_cursor WHERE environment = @environment AND service_key = @serviceKey`);
-  function deleteServiceHistory(serviceKey: string) {
-    const scope = { environment, serviceKey };
-    deleteTasksStmt.run(scope);
-    deleteDeploymentsStmt.run(scope);
-    deleteCursorStmt.run(scope);
+  const serviceExistsStmt = db.prepare("SELECT 1 FROM services WHERE environment = @environment AND key = @serviceKey");
+  const setMappingStmt = db.prepare(`
+    INSERT INTO service_mappings (service_key, source_repo) VALUES (@serviceKey, @sourceRepo)
+    ON CONFLICT(service_key) DO UPDATE SET source_repo = excluded.source_repo
+    WHERE service_mappings.source_repo IS NOT excluded.source_repo
+  `);
+  const clearMappingStmt = db.prepare("DELETE FROM service_mappings WHERE service_key = ?");
+  const deleteHistoryStmts = HISTORY_TABLES.map((table) => db.prepare(
+    `DELETE FROM ${table} WHERE environment = @environment AND service_key = @serviceKey`,
+  ));
+  function deleteServiceHistory(scope: { environment: Environment; serviceKey: string }) {
+    for (const stmt of deleteHistoryStmts) stmt.run(scope);
   }
-  const clearTasks = db.transaction(deleteServiceHistory);
+  const clearTasks = db.transaction((serviceKey: string) => deleteServiceHistory({ environment, serviceKey }));
   const changeMapping = db.transaction((serviceKey: string, sourceRepo: string | null) => {
-    const result = setMappingStmt.run({ environment, key: serviceKey, source_repo: sourceRepo });
-    if (result.changes > 0) deleteServiceHistory(serviceKey);
+    if (!serviceExistsStmt.get({ environment, serviceKey })) return;
+
+    const result = sourceRepo === null ? clearMappingStmt.run(serviceKey) : setMappingStmt.run({ serviceKey, sourceRepo });
+    if (result.changes > 0) {
+      for (const env of ENVIRONMENTS) deleteServiceHistory({ environment: env, serviceKey });
+    }
   });
 
   const upsertTaskStmt = db.prepare(`

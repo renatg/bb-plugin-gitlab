@@ -143,7 +143,7 @@ function ServiceMapping({ service, environment }: { service: ServiceDto; environ
           type="button"
           size="sm"
           variant="secondary"
-          hint="Сохранить привязку к репозиторию"
+          hint="Сохранить привязку для всех окружений"
           disabled={!query || query === savedRepo || searching || saving}
           onClick={() => void save(query)}
         >
@@ -153,7 +153,7 @@ function ServiceMapping({ service, environment }: { service: ServiceDto; environ
           type="button"
           size="sm"
           variant="ghost"
-          hint="Удалить привязку к репозиторию"
+          hint="Удалить привязку во всех окружениях"
           disabled={savedRepo === null || searching || saving}
           onClick={() => void save(null)}
         >

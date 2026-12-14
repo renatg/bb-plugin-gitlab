@@ -30,15 +30,25 @@ describe("services", () => {
     expect(store.listServices()).toEqual([svc]);
   });
 
-  test("setMapping/clearMapping обновляют sourceRepo", () => {
-    const store = createStore(db);
-    store.reconcileServices([
-      { key: "k1", section: "s", name: "n", imageTags: [], sourceRepo: null },
-    ]);
-    store.setMapping("k1", "india-2.0/ext/n");
-    expect(store.listServices()[0].sourceRepo).toBe("india-2.0/ext/n");
-    store.clearMapping("k1");
-    expect(store.listServices()[0].sourceRepo).toBeNull();
+  test("маппинг применяется к окружениям, обнаруженным и до, и после сохранения", () => {
+    const dev = createStore(db);
+    const stage = createStore(db, "stage");
+    const prod = createStore(db, "prod");
+    const service = { key: "k1", section: "s", name: "n", imageTags: [], sourceRepo: null };
+    dev.reconcileServices([service]);
+    stage.reconcileServices([service]);
+
+    stage.setMapping("k1", "india-2.0/ext/n");
+    prod.reconcileServices([service]);
+    for (const store of [dev, stage, prod]) {
+      expect(store.listServices()[0].sourceRepo).toBe("india-2.0/ext/n");
+    }
+
+    prod.clearMapping("k1");
+    migrate(db);
+    for (const store of [dev, stage, prod]) {
+      expect(store.listServices()[0].sourceRepo).toBeNull();
+    }
   });
 });
 
@@ -54,6 +64,64 @@ describe("published_tasks", () => {
     mrIid: null,
     deployedAt: "2026-01-15T00:00:00Z",
     ...over,
+  });
+
+  test("смена общего пути сбрасывает историю только этого сервиса во всех окружениях", () => {
+    const dev = createStore(db);
+    const stage = createStore(db, "stage");
+    const service = { key: "k1", section: "s", name: "n", imageTags: [], sourceRepo: null };
+    const deployment = { id: "gitops-1", imageTag: "abc", deployedAt: "2026-01-16T00:00:00Z" };
+    const cursor = { commitSha: "abc", syncedAt: deployment.deployedAt, scanVersion: 1 };
+    dev.upsertService(service);
+    stage.upsertService(service);
+    dev.setMapping("k1", "group/first");
+    for (const store of [dev, stage]) {
+      store.upsertDeploymentTasks(deployment, [task({}), task({ serviceKey: "k2" })]);
+      store.setSyncCursor("k1", cursor);
+    }
+
+    stage.setMapping("k1", "group/first");
+    expect(dev.getSyncCursor("k1")).toEqual(cursor);
+    expect(stage.listTaskDeployments("k1")).toHaveLength(1);
+
+    stage.setMapping("k1", "group/second");
+    for (const store of [dev, stage]) {
+      expect(store.listServices()[0].sourceRepo).toBe("group/second");
+      expect(store.listTaskDeployments("k1")).toEqual([]);
+      expect(store.getSyncCursor("k1")).toBeNull();
+      expect(store.listTaskDeployments("k2")).toHaveLength(1);
+    }
+  });
+
+  test("переносит сохранённые пути и отдаёт приоритет dev при расхождении", () => {
+    db.exec(`
+      ALTER TABLE services ADD COLUMN source_repo TEXT;
+      INSERT INTO services (environment, key, section, name, image_tags, source_repo) VALUES
+        ('stage', 'k1', 's', 'n', '[]', 'group/other'),
+        ('dev', 'k1', 's', 'n', '[]', 'group/main'),
+        ('prod', 'k1', 's', 'n', '[]', NULL),
+        ('stage', 'k2', 's', 'other', '[]', 'group/stage-only'),
+        ('dev', 'k2', 's', 'other', '[]', NULL);
+    `);
+    const cursor = { commitSha: "abc", syncedAt: "2026-01-16T00:00:00Z", scanVersion: 1 };
+    for (const environment of ["dev", "stage"] as const) {
+      const store = createStore(db, environment);
+      store.upsertTasks([task({})]);
+      store.setSyncCursor("k1", cursor);
+    }
+    migrate(db);
+
+    const dev = createStore(db);
+    const stage = createStore(db, "stage");
+    expect(dev.listServices()).toMatchObject([
+      { key: "k1", sourceRepo: "group/main" },
+      { key: "k2", sourceRepo: "group/stage-only" },
+    ]);
+    expect(createStore(db, "prod").listServices()).toMatchObject([{ key: "k1", sourceRepo: "group/main" }]);
+    expect(dev.listTasks("k1")).toHaveLength(1);
+    expect(dev.getSyncCursor("k1")).toEqual(cursor);
+    expect(stage.listTasks("k1")).toEqual([]);
+    expect(stage.getSyncCursor("k1")).toBeNull();
   });
 
   test("хранит задачи, деплои и курсоры одинакового сервиса по окружениям", () => {

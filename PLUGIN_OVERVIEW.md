@@ -10,8 +10,8 @@ shipped into it.
     their image tags, and the list of published Jira tasks with a title,
     status, and link. A **Refresh** button and a period filter re-fetch on
     demand.
-  - **Mapping** — map each service in the selected environment to its source
-    repository through GitLab search, so its tasks can be resolved.
+  - **Mapping** — use GitLab search to map each service to the source repository
+    it uses across all environments.
 - Choose `dev`, `stage`, `hotfix`, or `prod` next to the host selector.
 - Read-only: the plugin never mutates anything in GitLab or Jira.
 - Incremental sync over a SQLite cache, so refreshes stay quick.

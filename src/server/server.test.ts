@@ -74,7 +74,7 @@ describe("server factory", () => {
       services: [{ imageTags: ["stage-latest"], sourceRepo: "group/repo" }],
     });
     expect(await h.behavior.callRpc("listServices", null)).toMatchObject({
-      services: [{ imageTags: ["dev-latest"], sourceRepo: null }],
+      services: [{ imageTags: ["dev-latest"], sourceRepo: "group/repo" }],
     });
     expect(await h.behavior.callRpc("list", { environment: "stage" })).toMatchObject({
       lastSyncAt: expect.any(String),
@@ -570,9 +570,10 @@ describe("list: link на лету и lastSyncAt", () => {
     await plugin(bb);
     const db = bb.storage.database();
     db.prepare(
-      `INSERT INTO services (key, section, name, image_tags, source_repo)
-       VALUES ('external-services/services/docgenerator', 'external-services', 'docgenerator', '[]', 'india-2.0/ext/docgenerator')`,
+      `INSERT INTO services (key, section, name, image_tags)
+       VALUES ('external-services/services/docgenerator', 'external-services', 'docgenerator', '[]')`,
     ).run();
+    createStore(db).setMapping("external-services/services/docgenerator", "india-2.0/ext/docgenerator");
     db.prepare(
       `INSERT INTO published_tasks (service_key, jira_key, commit_sha, deployed_at, title, status, created_at, updated_at)
        VALUES ('external-services/services/docgenerator', 'IND2-1', 'abc', '2026-01-01T00:00:00Z', 'Fix thing', 'Done', '2026-01-01T00:00:00Z', '2026-01-02T00:00:00Z')`,
