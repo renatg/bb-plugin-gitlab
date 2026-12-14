@@ -15,7 +15,7 @@ export interface DiscoveredService {
 const SECTIONS = ["external-services", "dedicated-services"] as const;
 const MERGE_REQUEST_REFERENCE = /^See merge request (?:[^\s!]+)?!(\d+)[^\S\n]*$/m;
 const MERGE_BRANCH_TITLE = /^Merge branch\b/i;
-export const TASK_SCAN_VERSION = 4;
+export const TASK_SCAN_VERSION = 5;
 
 /** Каталог сервиса деплой-проекта, где section — первый сегмент пути ключа. */
 function serviceKeyOf(valuesPath: string): { section: string; key: string; name: string } {

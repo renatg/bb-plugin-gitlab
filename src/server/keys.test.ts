@@ -18,6 +18,12 @@ describe("extractJiraKeys", () => {
     expect(extractJiraKeys("EXS-1489 and OPS-17", createJiraKeyPattern("OPS-\\d+"))).toEqual(["OPS-17"]);
   });
 
+  test("распознаёт ключ в названии ветки и сохраняет фильтр проектов", () => {
+    const text = "Feat/ind2 7965, feature/ops-17, IND2-7965, версия build 123";
+    expect(extractJiraKeys(text, createJiraKeyPattern(DEFAULT_JIRA_KEY_PATTERN))).toEqual(["IND2-7965", "OPS-17"]);
+    expect(extractJiraKeys(text, createJiraKeyPattern("OPS-\\d+"))).toEqual(["OPS-17"]);
+  });
+
   test("находит ключи в тексте", () => {
     expect(extractJiraKeys("fix IND2-1234 and IND-99", DEFAULT)).toEqual([
       "IND2-1234",

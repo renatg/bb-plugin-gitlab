@@ -310,6 +310,21 @@ export function createStore(db: Database.Database, environment: Environment = DE
       image_tag = excluded.image_tag,
       deployed_at = excluded.deployed_at
   `);
+  const copyUnlinkedDeploymentsStmt = db.prepare(`
+    INSERT OR IGNORE INTO deployment_tasks
+      (environment, service_key, jira_key, commit_sha, gitops_ref, image_tag, deployed_at)
+    SELECT environment, service_key, @jiraKey, commit_sha, gitops_ref, image_tag, deployed_at
+    FROM deployment_tasks
+    WHERE environment = @environment AND service_key = @serviceKey AND commit_sha = @commitSha AND jira_key = ''
+  `);
+  const deleteUnlinkedDeploymentsStmt = db.prepare(`
+    DELETE FROM deployment_tasks
+    WHERE environment = @environment AND service_key = @serviceKey AND commit_sha = @commitSha AND jira_key = ''
+  `);
+  const deleteUnlinkedTaskStmt = db.prepare(`
+    DELETE FROM published_tasks
+    WHERE environment = @environment AND service_key = @serviceKey AND commit_sha = @commitSha AND jira_key = ''
+  `);
 
   const getCursorStmt = db.prepare(
     `SELECT commit_sha, synced_at, scan_version, gitops_ref
@@ -358,12 +373,22 @@ export function createStore(db: Database.Database, environment: Environment = DE
   }
 
   const upsertTasks = db.transaction((tasks: PublishedTask[]) => {
-    for (const task of tasks) upsertTaskStmt.run({ environment, ...task, link: task.commitLink ?? "" });
+    for (const task of tasks) {
+      const params = { environment, ...task, link: task.commitLink ?? "" };
+      upsertTaskStmt.run(params);
+      if (task.jiraKey) copyUnlinkedDeploymentsStmt.run(params);
+    }
+    for (const task of tasks) {
+      if (!task.jiraKey) continue;
+      const params = { environment, serviceKey: task.serviceKey, commitSha: task.commitSha };
+      deleteUnlinkedDeploymentsStmt.run(params);
+      deleteUnlinkedTaskStmt.run(params);
+    }
   });
 
   const upsertDeploymentTasks = db.transaction((deployment: Deployment, tasks: PublishedTask[]) => {
+    upsertTasks(tasks);
     for (const task of tasks) {
-      upsertTaskStmt.run({ environment, ...task, link: task.commitLink ?? "" });
       upsertDeploymentTaskStmt.run({
         environment, serviceKey: task.serviceKey, jiraKey: task.jiraKey, commitSha: task.commitSha, ...deployment,
       });

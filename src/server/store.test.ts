@@ -86,6 +86,22 @@ describe("published_tasks", () => {
     ...over,
   });
 
+  test("заменяет коммит распознанными задачами во всех его деплоях", () => {
+    const store = createStore(db);
+    const first = { id: "first", imageTag: "abc", deployedAt: "2026-01-16T00:00:00Z" };
+    const second = { id: "second", imageTag: "def", deployedAt: "2026-01-17T00:00:00Z" };
+    store.upsertDeploymentTasks(first, [task({ jiraKey: "" })]);
+    store.upsertDeploymentTasks(second, [task({ jiraKey: "IND2-1" }), task({ jiraKey: "IND2-2" })]);
+
+    expect(store.listTasks("k1").map(({ jiraKey }) => jiraKey)).toEqual(["IND2-1", "IND2-2"]);
+    expect(store.listTaskDeployments("k1")).toMatchObject([
+      { jiraKey: "IND2-1", deployment: second },
+      { jiraKey: "IND2-2", deployment: second },
+      { jiraKey: "IND2-1", deployment: first },
+      { jiraKey: "IND2-2", deployment: first },
+    ]);
+  });
+
   test("смена общего пути сбрасывает историю только этого сервиса во всех окружениях", () => {
     const dev = createStore(db);
     const stage = createStore(db, "stage");

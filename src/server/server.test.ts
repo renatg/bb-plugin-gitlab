@@ -361,6 +361,7 @@ describe("refresh and cached services", () => {
       }] : [];
       if (opts.refName === `${latestImage}..${headSha}`) {
         tasks.push(
+          { ...commit, id: "feature-branch", title: "Feat/exs 3", created_at: createdAt(5) },
           { ...unlinked, created_at: createdAt(5) },
           { ...secondUnlinked, created_at: createdAt(5) },
           { ...commit, id: "merge", parent_ids: ["a", "b"], title: "Merge branch 'feature'", created_at: createdAt(5) },
