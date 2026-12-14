@@ -5,7 +5,7 @@ export default definePluginApp((app) => {
   app.slots.navPanel({
     id: "deploy",
     title: "Deploy",
-    icon: "UploadCloud",
+    icon: "CloudUpload",
     path: "deploy",
     component: DeployPanel,
   });
