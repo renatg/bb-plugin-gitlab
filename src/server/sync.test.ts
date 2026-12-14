@@ -5,6 +5,7 @@ import {
   enrichIncompleteTasks,
   resolveDeployedCommit,
   syncService,
+  TASK_SCAN_VERSION,
 } from "./sync";
 import { GitLabHttpError, type GitLabClient } from "./gitlab";
 import type { JiraClient } from "./jira";
@@ -182,7 +183,7 @@ describe("collectTasksFromCommits", () => {
 });
 
 describe("syncService", () => {
-  function makeStore(cursorSha: string | null, scanVersion = 3) {
+  function makeStore(cursorSha: string | null, scanVersion = TASK_SCAN_VERSION) {
     const mem = new Map<string, unknown>();
     const tasks: unknown[] = [];
     const store = {
@@ -294,8 +295,8 @@ describe("syncService", () => {
   });
 
   test.each([
-    { cursorSha: FULL_A, scanVersion: 1, expectedRefs: [FULL_A] },
-    { cursorSha: FULL_B, scanVersion: 3, expectedRefs: [`${FULL_B}..${FULL_A}`, FULL_A] },
+    { cursorSha: FULL_A, scanVersion: 3, expectedRefs: [FULL_A] },
+    { cursorSha: FULL_B, scanVersion: TASK_SCAN_VERSION, expectedRefs: [`${FULL_B}..${FULL_A}`, FULL_A] },
   ])("перечитывает период при старой версии поиска или недоступном диапазоне ($scanVersion)", async ({
     cursorSha,
     scanVersion,
@@ -320,7 +321,7 @@ describe("syncService", () => {
     });
 
     expect(refs).toEqual(expectedRefs);
-    expect(mem.get("cursor:k1")).toMatchObject({ commitSha: FULL_A, scanVersion: 3 });
+    expect(mem.get("cursor:k1")).toMatchObject({ commitSha: FULL_A, scanVersion: TASK_SCAN_VERSION });
   });
 
   test("getIssue 404 → задача пишется с пустыми title/status/датами", async () => {

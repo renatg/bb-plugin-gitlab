@@ -11,7 +11,7 @@ import {
   syncService,
 } from "./src/server/sync";
 import { createStore, migrate } from "./src/server/store";
-import type { StoredService } from "./src/server/types";
+import type { StoredService, TaskDetails } from "./src/server/types";
 
 export interface ClientFactories {
   createGitLab: (opts: {
@@ -234,6 +234,11 @@ export function createPlugin(factories?: Partial<ClientFactories>) {
         const s = await currentSettings();
         const store = storeFor(environment);
         const browse = s.jiraBaseUrl.replace(/\/+$/, "");
+        function taskReference({ jiraKey, commitLink }: TaskDetails) {
+          if (jiraKey) return { jiraKey, link: `${browse}/browse/${jiraKey}` };
+          const link = commitLink && /^https?:\/\//i.test(commitLink) ? commitLink : "";
+          return { jiraKey: null, link };
+        }
         const services = store.listServicesWithRefreshTime().filter((svc) => !section || svc.section === section);
         const bySection = new Map<string, typeof services>();
         for (const svc of services) {
@@ -246,13 +251,12 @@ export function createPlugin(factories?: Partial<ClientFactories>) {
             section: sec,
             services: svcs.map((svc) => ({
               ...svc,
-              pendingTasks: svc.pendingTasks.map((task) => ({ ...task, link: `${browse}/browse/${task.jiraKey}` })),
+              pendingTasks: svc.pendingTasks.map((task) => ({ ...task, ...taskReference(task) })),
               tasks: store.listTaskDeployments(svc.key, since).map((t) => ({
                 serviceKey: t.serviceKey,
-                jiraKey: t.jiraKey,
+                ...taskReference(t),
                 title: t.title,
                 status: t.status,
-                link: `${browse}/browse/${t.jiraKey}`,
                 createdAt: t.createdAt,
                 updatedAt: t.updatedAt,
                 commitSha: t.commitSha,

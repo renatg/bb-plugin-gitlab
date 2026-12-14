@@ -20,6 +20,7 @@ export interface Commit {
   message: string;
   parent_ids: string[];
   created_at: string;
+  web_url?: string;
 }
 
 export interface MergeRequestSummary {
@@ -64,6 +65,7 @@ export interface TaskDetails {
   updatedAt: string;
   commitSha: string;
   mrIid: number | null;
+  commitLink?: string;
 }
 
 export interface PublishedTask extends TaskDetails {

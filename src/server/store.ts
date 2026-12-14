@@ -213,6 +213,7 @@ interface TaskRow {
   status: string;
   created_at: string;
   updated_at: string;
+  link: string;
 }
 
 export function createStore(db: Database.Database, environment: Environment = DEFAULT_ENVIRONMENT): Store {
@@ -278,18 +279,19 @@ export function createStore(db: Database.Database, environment: Environment = DE
 
   const upsertTaskStmt = db.prepare(`
     INSERT INTO published_tasks
-      (environment, service_key, jira_key, commit_sha, mr_iid, deployed_at, title, status, created_at, updated_at)
+      (environment, service_key, jira_key, commit_sha, mr_iid, deployed_at, title, status, created_at, updated_at, link)
     VALUES
-      (@environment, @serviceKey, @jiraKey, @commitSha, @mrIid, @deployedAt, @title, @status, @createdAt, @updatedAt)
+      (@environment, @serviceKey, @jiraKey, @commitSha, @mrIid, @deployedAt, @title, @status, @createdAt, @updatedAt, @link)
     ON CONFLICT(environment, service_key, jira_key, commit_sha) DO UPDATE SET
       mr_iid = excluded.mr_iid,
       title = COALESCE(NULLIF(excluded.title, ''), published_tasks.title),
       status = COALESCE(NULLIF(excluded.status, ''), published_tasks.status),
       created_at = COALESCE(NULLIF(excluded.created_at, ''), published_tasks.created_at),
-      updated_at = COALESCE(NULLIF(excluded.updated_at, ''), published_tasks.updated_at)
+      updated_at = COALESCE(NULLIF(excluded.updated_at, ''), published_tasks.updated_at),
+      link = COALESCE(NULLIF(excluded.link, ''), published_tasks.link)
   `);
 
-  const selectTasks = `SELECT service_key, jira_key, commit_sha, mr_iid, deployed_at, title, status, created_at, updated_at
+  const selectTasks = `SELECT service_key, jira_key, commit_sha, mr_iid, deployed_at, title, status, created_at, updated_at, link
                        FROM published_tasks WHERE environment = @environment AND service_key = @serviceKey`;
   const taskOrder = "ORDER BY deployed_at DESC, jira_key";
   const listTasksStmt = db.prepare(`${selectTasks} ${taskOrder}`);
@@ -341,6 +343,7 @@ export function createStore(db: Database.Database, environment: Environment = DE
     status: row.status,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+    ...(!row.jira_key && row.link ? { commitLink: row.link } : {}),
   });
 
   function upsertService(service: StoredService, lastDeployedAt: string | null = null) {
@@ -355,12 +358,12 @@ export function createStore(db: Database.Database, environment: Environment = DE
   }
 
   const upsertTasks = db.transaction((tasks: PublishedTask[]) => {
-    for (const task of tasks) upsertTaskStmt.run({ environment, ...task });
+    for (const task of tasks) upsertTaskStmt.run({ environment, ...task, link: task.commitLink ?? "" });
   });
 
   const upsertDeploymentTasks = db.transaction((deployment: Deployment, tasks: PublishedTask[]) => {
     for (const task of tasks) {
-      upsertTaskStmt.run({ environment, ...task });
+      upsertTaskStmt.run({ environment, ...task, link: task.commitLink ?? "" });
       upsertDeploymentTaskStmt.run({
         environment, serviceKey: task.serviceKey, jiraKey: task.jiraKey, commitSha: task.commitSha, ...deployment,
       });

@@ -60,14 +60,18 @@ function TaskList({ label, tasks }: { label: string; tasks: TaskDetailsDto[] }) 
       {tasks.map((task) => (
         <li key={`${task.jiraKey}-${task.commitSha}`} className="px-4 py-2 pl-8">
           <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-sm">
-            <a
-              href={task.link}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="shrink-0 font-medium text-primary hover:underline"
-            >
-              {task.jiraKey}
-            </a>
+            {task.link ? (
+              <a
+                href={task.link}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="shrink-0 font-medium text-primary hover:underline"
+              >
+                {task.jiraKey ?? task.commitSha.slice(0, 8)}
+              </a>
+            ) : (
+              <code className="shrink-0 font-mono">{task.commitSha.slice(0, 8)}</code>
+            )}
             {task.title && <span className="min-w-0 break-words">{task.title}</span>}
             {task.status && (
               <span className="rounded bg-secondary px-1.5 py-0.5 text-xs text-muted-foreground">

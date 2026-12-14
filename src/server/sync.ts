@@ -14,7 +14,8 @@ export interface DiscoveredService {
 
 const SECTIONS = ["external-services", "dedicated-services"] as const;
 const MERGE_REQUEST_REFERENCE = /^See merge request (?:[^\s!]+)?!(\d+)[^\S\n]*$/m;
-const TASK_SCAN_VERSION = 3;
+const MERGE_BRANCH_TITLE = /^Merge branch\b/i;
+export const TASK_SCAN_VERSION = 4;
 
 /** Каталог сервиса деплой-проекта, где section — первый сегмент пути ключа. */
 function serviceKeyOf(valuesPath: string): { section: string; key: string; name: string } {
@@ -92,6 +93,8 @@ export interface CollectedTask {
   commitSha: string;
   mrIid: number | null;
   deployedAt: string;
+  commitTitle?: string;
+  commitLink?: string;
 }
 
 export async function collectTasksFromCommits(
@@ -106,7 +109,8 @@ export async function collectTasksFromCommits(
       extractJiraKeys(`${c.message}\n${c.title}`, keyPattern).map((key) => [key, null]),
     );
     const mrReference = MERGE_REQUEST_REFERENCE.exec(c.message);
-    if (c.parent_ids.length > 1 || mrReference) {
+    const isMerge = c.parent_ids.length > 1;
+    if (isMerge || mrReference) {
       const mrs = await gitlab.getMergeRequestsForCommit(sourceRepo, c.id);
       const referencedIid = mrReference ? Number(mrReference[1]) : null;
       for (const mr of mrs) {
@@ -119,6 +123,17 @@ export async function collectTasksFromCommits(
 
     for (const [jiraKey, mrIid] of keys) {
       out.push({ jiraKey, commitSha: c.id, mrIid, deployedAt: c.created_at });
+    }
+    if (keys.size === 0 && !isMerge && !MERGE_BRANCH_TITLE.test(c.title || c.message)) {
+      // The task cache key includes the commit SHA, so a blank Jira key identifies an unlinked commit.
+      out.push({
+        jiraKey: "",
+        commitSha: c.id,
+        mrIid: null,
+        deployedAt: c.created_at,
+        commitTitle: c.title,
+        commitLink: c.web_url,
+      });
     }
   }
   return out;
@@ -214,12 +229,12 @@ export async function readDeploymentHistory(
 async function buildTasks(gitlab: GitLabClient, jira: JiraClient, opts: SyncOpts, commits: Commit[]) {
   const collected = await collectTasksFromCommits(gitlab, opts.sourceRepo, commits, opts.keyPattern);
   const tasks: PublishedTask[] = [];
-  for (const change of collected) {
-    const issue = await jira.getIssue(change.jiraKey);
+  for (const { commitTitle, ...change } of collected) {
+    const issue = change.jiraKey ? await jira.getIssue(change.jiraKey) : null;
     tasks.push({
       ...change,
       serviceKey: opts.service.key,
-      title: issue?.summary ?? "",
+      title: issue?.summary ?? commitTitle ?? "",
       status: issue?.status ?? "",
       createdAt: issue?.createdAt ?? "",
       updatedAt: issue?.updatedAt ?? "",
@@ -327,7 +342,8 @@ export async function syncPendingTasks(
       if (head.id !== deployedSha) {
         const commits = await listCommitsSince(gitlab, opts.sourceRepo, `${deployedSha}..${head.id}`);
         for (const { deployedAt: _committedAt, ...task } of await buildTasks(gitlab, jira, opts, commits)) {
-          if (!tasks.has(task.jiraKey)) tasks.set(task.jiraKey, task);
+          const key = task.jiraKey ? `jira:${task.jiraKey}` : `commit:${task.commitSha}`;
+          if (!tasks.has(key)) tasks.set(key, task);
         }
       }
     }
@@ -385,7 +401,7 @@ export async function enrichIncompleteTasks(
   store: Store,
   serviceKey: string,
 ): Promise<{ enriched: number }> {
-  const missing = store.listTasks(serviceKey).filter((t) => !t.title || !t.createdAt || !t.updatedAt);
+  const missing = store.listTasks(serviceKey).filter((t) => t.jiraKey && (!t.title || !t.createdAt || !t.updatedAt));
   let enriched = 0;
   for (const t of missing) {
     const issue = await jira.getIssue(t.jiraKey);

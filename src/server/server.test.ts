@@ -4,6 +4,8 @@ import { createPlugin } from "../../server";
 import type { GitLabClient } from "./gitlab";
 import type { JiraClient } from "./jira";
 import { createStore } from "./store";
+import { TASK_SCAN_VERSION } from "./sync";
+import type { Commit } from "./types";
 
 function stubGitlab(over: Partial<GitLabClient> = {}): GitLabClient {
   return {
@@ -180,7 +182,7 @@ describe("refresh and cached services", () => {
     expect(listCommits).toHaveBeenCalledWith(
       "group/repo", { refName: `${previousSha}..${commit.id}`, perPage: 100, page: 1, since: undefined },
     );
-    expect(store.getSyncCursor(serviceKey)).toMatchObject({ scanVersion: 3, gitOpsRef: latestValues.id });
+    expect(store.getSyncCursor(serviceKey)).toMatchObject({ scanVersion: TASK_SCAN_VERSION, gitOpsRef: latestValues.id });
   });
 
   test("обновляет только разницу двух деплоев, в том числе после очистки задач", async () => {
@@ -337,6 +339,11 @@ describe("refresh and cached services", () => {
     const baseSha = "abcdef2";
     const branch = "release/main";
     const headSha = "abcdef3";
+    const unlinked = {
+      ...commit, id: "abcdef4", title: "Уточнить конфигурацию",
+      web_url: "https://gl-1.2pp.dev/group/repo/-/commit/abcdef4",
+    };
+    const secondUnlinked = { ...commit, id: "abcdef5", title: "Поправить описание" };
     const snapshots = [
       { ...commit, id: "latest-values", created_at: createdAt(0), tag: latestImage },
       { ...commit, id: "previous-values", created_at: createdAt(3), tag: previousImage },
@@ -349,10 +356,20 @@ describe("refresh and cached services", () => {
         [`${baseSha}..${previousSha}`]: "EXS-2",
         [`${latestImage}..${headSha}`]: "EXS-3",
       };
-      return opts.refName && ranges[opts.refName] ? [{
+      const tasks: Commit[] = opts.refName && ranges[opts.refName] ? [{
         ...commit, id: opts.refName, message: ranges[opts.refName], created_at: createdAt(5),
       }] : [];
+      if (opts.refName === `${latestImage}..${headSha}`) {
+        tasks.push(
+          { ...unlinked, created_at: createdAt(5) },
+          { ...secondUnlinked, created_at: createdAt(5) },
+          { ...commit, id: "merge", parent_ids: ["a", "b"], title: "Merge branch 'feature'", created_at: createdAt(5) },
+          { ...commit, id: "merge-title", title: "Merge branch 'main'", created_at: createdAt(5) },
+        );
+      }
+      return tasks;
     });
+    const getIssue = vi.fn(stubJira().getIssue);
     const h = await host(stubGitlab({
       getRepositoryTree: async () => [serviceFile],
       getRawFile: async (_project, _path, ref) => (
@@ -362,7 +379,7 @@ describe("refresh and cached services", () => {
       getCommit: async (_project, ref) => ({ ...commit, id: ref === branch ? headSha : ref }),
       getTag: async (_project, tag) => ({ name: tag, commit: { id: previousSha } }),
       listCommits,
-    }));
+    }), { getIssue });
     await h.behavior.callRpc("refresh", {});
     await h.behavior.callRpc("setMapping", { serviceKey, sourceRepo: "group/repo" });
     await h.behavior.callRpc("refresh", {});
@@ -373,11 +390,18 @@ describe("refresh and cached services", () => {
           { jiraKey: "EXS-1", deployment: { imageTag: latestImage, deployedAt: createdAt(0) } },
           { jiraKey: "EXS-2", deployment: { imageTag: previousImage, deployedAt: createdAt(3) } },
         ],
-        pendingTasks: [{ jiraKey: "EXS-3", link: "https://jira.2pp.dev/browse/EXS-3" }],
+        pendingTasks: [
+          { jiraKey: "EXS-3", link: "https://jira.2pp.dev/browse/EXS-3" },
+          { jiraKey: null, commitSha: unlinked.id, title: unlinked.title, link: unlinked.web_url },
+          { jiraKey: null, commitSha: secondUnlinked.id, title: secondUnlinked.title },
+        ],
       }] }],
     });
     expect(await h.behavior.callRpc("list", { since: createdAt(2).slice(0, 10) })).toMatchObject({
-      sections: [{ services: [{ tasks: [{ jiraKey: "EXS-1" }], pendingTasks: [{ jiraKey: "EXS-3" }] }] }],
+      sections: [{ services: [{
+        tasks: [{ jiraKey: "EXS-1" }],
+        pendingTasks: expect.arrayContaining([expect.objectContaining({ jiraKey: "EXS-3" })]),
+      }] }],
     });
 
     listCommits.mockClear();
@@ -400,9 +424,14 @@ describe("refresh and cached services", () => {
         pendingTasks: [],
         tasks: expect.arrayContaining([
           expect.objectContaining({ jiraKey: "EXS-3", deployment: expect.objectContaining({ imageTag: headSha }) }),
+          expect.objectContaining({
+            jiraKey: null, commitSha: unlinked.id, title: unlinked.title, link: unlinked.web_url,
+            deployment: expect.objectContaining({ imageTag: headSha }),
+          }),
         ]),
       }] }],
     });
+    expect(getIssue).not.toHaveBeenCalledWith("");
   });
 
   test("ошибка Jira отклоняет refresh и сохраняет дату последнего успешного обновления", async () => {

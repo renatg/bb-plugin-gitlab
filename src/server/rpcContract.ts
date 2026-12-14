@@ -15,7 +15,7 @@ export type ServiceDto = z.infer<typeof serviceSchema>;
 
 const taskDetailsSchema = z.object({
   serviceKey: z.string(),
-  jiraKey: z.string(),
+  jiraKey: z.string().nullable(),
   title: z.string(),
   status: z.string(),
   link: z.string(),
