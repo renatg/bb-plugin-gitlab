@@ -144,6 +144,45 @@ describe("refresh and cached services", () => {
   const serviceFile = { type: "blob" as const, path: `${serviceKey}/values.yaml.gotmpl`, name: "values.yaml.gotmpl" };
   const commit = { id: "abcdef0", short_id: "abcdef0", title: "", message: "", parent_ids: [], created_at: new Date().toISOString() };
 
+  test("в hotfix ищет задачи по тегам Helm-шаблона и уже сохранённому маппингу", async () => {
+    const hotfixProject = SETTINGS.gitopsProject.replace(/-dev$/, "-hotfix");
+    const previousSha = "abcdef1";
+    const latestValues = { ...commit, id: "latest-values" };
+    const previousValues = { ...commit, id: "previous-values" };
+    const listCommits = vi.fn<GitLabClient["listCommits"]>(async (project, opts) => {
+      if (project === hotfixProject) return opts.perPage === 1 ? [latestValues] : [latestValues, previousValues];
+      return opts.refName === `${previousSha}..${commit.id}` ? [{ ...commit, message: "IND2-25 fix" }] : [];
+    });
+    const { bb, harness } = createFakePluginHost({ pluginId: "gitlab", settings: SETTINGS });
+    await createPlugin({
+      createGitLab: () => stubGitlab({
+        getRepositoryTree: async () => [serviceFile],
+        getRawFile: async (_project, _path, ref) => (
+          `image: {{ .Values.infrastructure.registry.urls.externalServices }}/demo:${ref === previousValues.id ? previousSha : commit.id}`
+        ),
+        getCommit: async (_project, sha) => ({ ...commit, id: sha }),
+        listCommits,
+      }),
+      createJira: stubJira,
+    })(bb);
+
+    await harness.behavior.callRpc("refresh", {});
+    await harness.behavior.callRpc("setMapping", { serviceKey, sourceRepo: "group/repo" });
+    const store = createStore(bb.storage.database(), "hotfix");
+    store.setSyncCursor(serviceKey, {
+      commitSha: commit.id, syncedAt: commit.created_at, scanVersion: 2, gitOpsRef: latestValues.id,
+    });
+
+    await expect(harness.behavior.callRpc("refresh", { environment: "hotfix" })).resolves.toEqual({ ok: true });
+
+    expect(store.listServices()).toMatchObject([{ sourceRepo: "group/repo", imageTags: [commit.id] }]);
+    expect(store.listTaskDeployments(serviceKey)).toMatchObject([{ jiraKey: "IND2-25", deployment: { imageTag: commit.id } }]);
+    expect(listCommits).toHaveBeenCalledWith(
+      "group/repo", { refName: `${previousSha}..${commit.id}`, perPage: 100, page: 1, since: undefined },
+    );
+    expect(store.getSyncCursor(serviceKey)).toMatchObject({ scanVersion: 3, gitOpsRef: latestValues.id });
+  });
+
   test("обновляет только разницу двух деплоев, в том числе после очистки задач", async () => {
     const anotherServiceKey = "external-services/services/another";
     const anotherFile = { ...serviceFile, path: `${anotherServiceKey}/values.yaml.gotmpl` };
@@ -184,7 +223,7 @@ describe("refresh and cached services", () => {
     const previousSync = "2026-01-01T00:00:00Z";
     await bb.storage.kv.set("lastSyncAt", previousSync);
     const store = createStore(bb.storage.database());
-    const cursor = { commitSha: commit.id, syncedAt: previousSync, scanVersion: 2 };
+    const cursor = { commitSha: commit.id, syncedAt: previousSync, scanVersion: 3 };
     store.setSyncCursor(serviceKey, cursor);
     store.setSyncCursor(anotherServiceKey, cursor);
     store.setServiceRefreshedAt(serviceKey, previousSync);

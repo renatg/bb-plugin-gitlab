@@ -2,6 +2,19 @@ import { describe, expect, test } from "vitest";
 import { decomposeTag, parseImages } from "./images";
 
 describe("parseImages", () => {
+  test("читает теги из Helm-шаблонов реестра и значений с YAML-якорем", () => {
+    const yaml = [
+      'image: "{{ .Values.infrastructure.registry.urls.externalServices }}/docgenerator.india:6d144de4" # hotfix',
+      "image: &salesforceImage {{- .Values.registry -}}/salesforce-crm-adapter:4.7.0",
+      "image: *salesforceImage",
+    ].join("\n");
+
+    expect(parseImages(yaml)).toMatchObject([
+      { registry: "{{ .Values.infrastructure.registry.urls.externalServices }}", repository: "docgenerator.india", tag: "6d144de4" },
+      { registry: "{{- .Values.registry -}}", repository: "salesforce-crm-adapter", tag: "4.7.0" },
+    ]);
+  });
+
   test("извлекает единственный образ", () => {
     const t = `apps:\n  docgenerator:\n    containers:\n      main:\n        image: external-services-docker.nexus.2pp.dev/docgenerator.india:687b98c9\n`;
     expect(parseImages(t)).toEqual([

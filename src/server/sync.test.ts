@@ -182,7 +182,7 @@ describe("collectTasksFromCommits", () => {
 });
 
 describe("syncService", () => {
-  function makeStore(cursorSha: string | null, scanVersion = 2) {
+  function makeStore(cursorSha: string | null, scanVersion = 3) {
     const mem = new Map<string, unknown>();
     const tasks: unknown[] = [];
     const store = {
@@ -295,7 +295,7 @@ describe("syncService", () => {
 
   test.each([
     { cursorSha: FULL_A, scanVersion: 1, expectedRefs: [FULL_A] },
-    { cursorSha: FULL_B, scanVersion: 2, expectedRefs: [`${FULL_B}..${FULL_A}`, FULL_A] },
+    { cursorSha: FULL_B, scanVersion: 3, expectedRefs: [`${FULL_B}..${FULL_A}`, FULL_A] },
   ])("перечитывает период при старой версии поиска или недоступном диапазоне ($scanVersion)", async ({
     cursorSha,
     scanVersion,
@@ -320,7 +320,7 @@ describe("syncService", () => {
     });
 
     expect(refs).toEqual(expectedRefs);
-    expect(mem.get("cursor:k1")).toMatchObject({ commitSha: FULL_A, scanVersion: 2 });
+    expect(mem.get("cursor:k1")).toMatchObject({ commitSha: FULL_A, scanVersion: 3 });
   });
 
   test("getIssue 404 → задача пишется с пустыми title/status/датами", async () => {

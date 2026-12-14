@@ -14,7 +14,7 @@ export interface DiscoveredService {
 
 const SECTIONS = ["external-services", "dedicated-services"] as const;
 const MERGE_REQUEST_REFERENCE = /^See merge request (?:[^\s!]+)?!(\d+)[^\S\n]*$/m;
-const TASK_SCAN_VERSION = 2;
+const TASK_SCAN_VERSION = 3;
 
 /** Каталог сервиса деплой-проекта, где section — первый сегмент пути ключа. */
 function serviceKeyOf(valuesPath: string): { section: string; key: string; name: string } {
@@ -196,7 +196,8 @@ async function syncDeploymentHistory(
   now: Date,
   since: Date,
 ): Promise<{ added: number }> {
-  const previousRef = history.latestOnly ? undefined : store.getSyncCursor(opts.service.key)?.gitOpsRef;
+  const cursor = history.latestOnly ? null : store.getSyncCursor(opts.service.key);
+  const previousRef = cursor?.scanVersion === TASK_SCAN_VERSION ? cursor.gitOpsRef : undefined;
   if (previousRef === history.tip.id) return { added: 0 };
 
   const latestImage = await resolveImage(gitlab, opts.sourceRepo, opts.service.imageTags);

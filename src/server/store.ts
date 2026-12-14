@@ -3,6 +3,11 @@ import { DEFAULT_ENVIRONMENT, ENVIRONMENTS, type Environment } from "../environm
 import type { Deployment, PublishedTask, StoredService, SyncCursor } from "./types";
 
 const HISTORY_TABLES = ["published_tasks", "deployment_tasks", "sync_cursor"] as const;
+// GitOps keeps the original Salesforce directory name in dev.
+const SALESFORCE_MAPPING_KEYS = {
+  oldKey: "external-services/services/salesforce-adapter",
+  newKey: "external-services/services/salesforce-crm-adapter",
+};
 
 export function migrate(db: Database.Database): void {
   db.transaction(() => {
@@ -73,6 +78,7 @@ export function migrate(db: Database.Database): void {
 
     if (!legacy) {
       migrateEnvironmentMappings(db);
+      migrateSalesforceMapping(db);
       return;
     }
 
@@ -104,6 +110,7 @@ export function migrate(db: Database.Database): void {
         DROP TABLE legacy_deployment_tasks;
       `);
     }
+    migrateSalesforceMapping(db);
   })();
 }
 
@@ -131,6 +138,22 @@ function migrateEnvironmentMappings(db: Database.Database): void {
     `);
   }
   db.exec("ALTER TABLE services DROP COLUMN source_repo");
+}
+
+function migrateSalesforceMapping(db: Database.Database): void {
+  const keys = SALESFORCE_MAPPING_KEYS;
+  db.prepare("UPDATE OR IGNORE service_mappings SET service_key = @newKey WHERE service_key = @oldKey").run(keys);
+  for (const table of HISTORY_TABLES) {
+    db.prepare(`
+      DELETE FROM ${table}
+      WHERE service_key = @oldKey AND EXISTS (
+        SELECT 1 FROM service_mappings previous
+        JOIN service_mappings current ON current.service_key = @newKey
+        WHERE previous.service_key = @oldKey AND previous.source_repo <> current.source_repo
+      )
+    `).run(keys);
+  }
+  db.prepare("DELETE FROM service_mappings WHERE service_key = ?").run(keys.oldKey);
 }
 
 function hasColumn(db: Database.Database, table: string, column: string): boolean {
@@ -190,9 +213,11 @@ export function createStore(db: Database.Database, environment: Environment = DE
 
   const listServicesStmt = db.prepare(
     `SELECT s.key, s.section, s.name, s.image_tags, m.source_repo, s.last_refreshed_at
-     FROM services s LEFT JOIN service_mappings m ON m.service_key = s.key
+     FROM services s LEFT JOIN service_mappings m
+       ON m.service_key = CASE s.key WHEN @oldKey THEN @newKey ELSE s.key END
      WHERE s.environment = @environment AND s.active = 1 ORDER BY s.section, s.name`,
   );
+  const listScope = { environment, ...SALESFORCE_MAPPING_KEYS };
   const setLastRefreshedStmt = db.prepare(
     `UPDATE services SET last_refreshed_at = @lastRefreshedAt WHERE environment = @environment AND key = @serviceKey`,
   );
@@ -214,9 +239,16 @@ export function createStore(db: Database.Database, environment: Environment = DE
   const changeMapping = db.transaction((serviceKey: string, sourceRepo: string | null) => {
     if (!serviceExistsStmt.get({ environment, serviceKey })) return;
 
-    const result = sourceRepo === null ? clearMappingStmt.run(serviceKey) : setMappingStmt.run({ serviceKey, sourceRepo });
+    const { oldKey, newKey } = SALESFORCE_MAPPING_KEYS;
+    const mappingKey = serviceKey === oldKey ? newKey : serviceKey;
+    const result = sourceRepo === null
+      ? clearMappingStmt.run(mappingKey)
+      : setMappingStmt.run({ serviceKey: mappingKey, sourceRepo });
     if (result.changes > 0) {
-      for (const env of ENVIRONMENTS) deleteServiceHistory({ environment: env, serviceKey });
+      for (const env of ENVIRONMENTS) {
+        deleteServiceHistory({ environment: env, serviceKey: mappingKey });
+        if (mappingKey === newKey) deleteServiceHistory({ environment: env, serviceKey: oldKey });
+      }
     }
   });
 
@@ -322,11 +354,11 @@ export function createStore(db: Database.Database, environment: Environment = DE
     upsertService,
 
     listServices() {
-      return (listServicesStmt.all({ environment }) as ServiceRow[]).map(toService);
+      return (listServicesStmt.all(listScope) as ServiceRow[]).map(toService);
     },
 
     listServicesWithRefreshTime() {
-      return (listServicesStmt.all({ environment }) as ServiceRow[]).map((row) => ({
+      return (listServicesStmt.all(listScope) as ServiceRow[]).map((row) => ({
         ...toService(row),
         lastRefreshedAt: row.last_refreshed_at,
       }));

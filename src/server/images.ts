@@ -1,6 +1,6 @@
 import type { ServiceImage, TagKind } from "./types";
 
-const IMAGE_LINE = /^\s*image:\s*["']?([^\s"']+)/;
+const IMAGE_LINE = /^\s*image:\s*(?:&[^\s]+\s+)?["']?(?![&#*])((?:\{\{[^}]*\}\}|[^\s"'{}])+)/;
 
 function decomposeImage(full: string): ServiceImage {
   const colonIdx = full.lastIndexOf(":");

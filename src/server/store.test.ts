@@ -17,6 +17,26 @@ describe("migrate", () => {
 });
 
 describe("services", () => {
+  test("переиспользует сохранённый путь Salesforce после смены имени каталога", () => {
+    const oldKey = "external-services/services/salesforce-adapter";
+    const newKey = "external-services/services/salesforce-crm-adapter";
+    const dev = createStore(db);
+    const hotfix = createStore(db, "hotfix");
+    const service = { section: "external-services", name: "salesforce", imageTags: [], sourceRepo: null };
+    dev.upsertService({ ...service, key: oldKey });
+    hotfix.upsertService({ ...service, key: newKey });
+    db.prepare("INSERT INTO service_mappings (service_key, source_repo) VALUES (?, ?)").run(oldKey, "group/salesforce");
+
+    migrate(db);
+    expect(dev.listServices()).toMatchObject([{ key: oldKey, sourceRepo: "group/salesforce" }]);
+    expect(hotfix.listServices()).toMatchObject([{ key: newKey, sourceRepo: "group/salesforce" }]);
+
+    dev.setMapping(oldKey, "group/new-salesforce");
+    expect(hotfix.listServices()).toMatchObject([{ key: newKey, sourceRepo: "group/new-salesforce" }]);
+    hotfix.clearMapping(newKey);
+    expect(dev.listServices()).toMatchObject([{ key: oldKey, sourceRepo: null }]);
+  });
+
   test("reconcileServices + listServices round-trip (imageTags массив)", () => {
     const store = createStore(db);
     const svc: StoredService = {
