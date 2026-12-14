@@ -4,7 +4,7 @@ import { createJiraClient, type JiraClient } from "./src/server/jira";
 import { hostContract } from "./src/server/hostContract";
 import { makeRemoteFetch } from "./src/server/remoteFetch";
 import { rpcContract } from "./src/server/rpcContract";
-import { discoverServices, enrichMissingTitles, syncService } from "./src/server/sync";
+import { discoverServices, enrichIncompleteTasks, syncService } from "./src/server/sync";
 import { createStore, migrate, type Store } from "./src/server/store";
 import type { StoredService } from "./src/server/types";
 
@@ -61,6 +61,14 @@ export function createPlugin(factories?: Partial<ClientFactories>) {
     migrate(db);
     const store = createStore(db);
 
+    // Keep an in-flight sync from writing tasks after a repository change.
+    let pendingMutation = Promise.resolve<unknown>(undefined);
+    function mutate<T>(action: () => T | Promise<T>): Promise<T> {
+      const result = pendingMutation.then(action);
+      pendingMutation = result.catch(() => {});
+      return result;
+    }
+
     const hostClient = bb.hosts.experimental_client({ contract: hostContract });
 
     async function activeHostIds(): Promise<Set<string>> {
@@ -110,7 +118,7 @@ export function createPlugin(factories?: Partial<ClientFactories>) {
       const s = await currentSettings();
 
       const discovered = await discoverServices(gitlab, s.gitopsProject);
-      store.upsertServices(
+      store.reconcileServices(
         discovered.map<StoredService>((d) => ({
           key: d.key,
           section: d.section,
@@ -121,6 +129,13 @@ export function createPlugin(factories?: Partial<ClientFactories>) {
       );
 
       const services = store.listServices().filter((svc) => !section || svc.section === section);
+      const failures: string[] = [];
+      function recordFailure(serviceKey: string, operation: string, err: unknown) {
+        const message = err instanceof Error ? err.message : String(err);
+        failures.push(`${serviceKey}: ${message}`);
+        bb.log.error(`${operation} failed for ${serviceKey}: ${message}`);
+      }
+
       for (const svc of services) {
         if (!svc.sourceRepo) continue;
         bb.realtime.publish("progress", { serviceKey: svc.key, stage: "sync" });
@@ -132,19 +147,19 @@ export function createPlugin(factories?: Partial<ClientFactories>) {
             keyPattern,
           });
         } catch (err) {
-          bb.log.error(`sync failed for ${svc.key}: ${(err as Error).message}`);
+          recordFailure(svc.key, "sync", err);
         }
-        bb.realtime.publish("progress", { serviceKey: svc.key, stage: "done" });
+        try {
+          await enrichIncompleteTasks(jira, store, svc.key);
+        } catch (err) {
+          recordFailure(svc.key, "enrich", err);
+        } finally {
+          bb.realtime.publish("progress", { serviceKey: svc.key, stage: "done" });
+        }
       }
 
-      // Переобогащаем задачи с пустым заголовком (ранее битые getIssue).
-      for (const svc of services) {
-        if (!svc.sourceRepo) continue;
-        try {
-          await enrichMissingTitles(jira, store, svc.key);
-        } catch (err) {
-          bb.log.error(`enrich failed for ${svc.key}: ${(err as Error).message}`);
-        }
+      if (failures.length > 0) {
+        throw new Error(`Не удалось обновить сервисы: ${failures.join("; ")}`);
       }
 
       await bb.storage.kv.set(LAST_SYNC_KEY, new Date().toISOString());
@@ -153,7 +168,7 @@ export function createPlugin(factories?: Partial<ClientFactories>) {
 
     bb.rpc.register(rpcContract, {
       async refresh({ section }) {
-        return refresh(section);
+        return mutate(() => refresh(section));
       },
       async list({ section, since }) {
         const s = await currentSettings();
@@ -190,12 +205,12 @@ export function createPlugin(factories?: Partial<ClientFactories>) {
       listServices() {
         return { services: store.listServices() };
       },
-      setMapping({ serviceKey, sourceRepo }) {
-        store.setMapping(serviceKey, sourceRepo);
+      async setMapping({ serviceKey, sourceRepo }) {
+        await mutate(() => store.setMapping(serviceKey, sourceRepo));
         return { ok: true };
       },
-      clearMapping({ serviceKey }) {
-        store.clearMapping(serviceKey);
+      async clearMapping({ serviceKey }) {
+        await mutate(() => store.clearMapping(serviceKey));
         return { ok: true };
       },
       async searchRepos({ query }) {

@@ -17,8 +17,8 @@ const API = "https://gl.example/api/v4";
 describe("createGitLabClient", () => {
   test("listCommits строит endpoint и заголовок токена", async () => {
     const calls: { url: string; headers: Headers }[] = [];
-    const fetch = async (url: string, init?: RequestInit) => {
-      calls.push({ url, headers: new Headers(init?.headers) });
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      calls.push({ url: String(input), headers: new Headers(init?.headers) });
       return jsonResponse([
         { id: "aaa", short_id: "aaa", title: "t", message: "t", parent_ids: [], created_at: "2026-01-01T00:00:00Z" },
       ]);
@@ -35,7 +35,8 @@ describe("createGitLabClient", () => {
 
   test("getRepositoryTree пагинирует, пока страница полная", async () => {
     const urls: string[] = [];
-    const fetch = async (url: string) => {
+    const fetch: typeof globalThis.fetch = async (input) => {
+      const url = String(input);
       urls.push(url);
       const page = Number(new URL(url).searchParams.get("page") ?? "1");
       // 100 записей на pages 1-2, пустая на page 3
@@ -58,8 +59,8 @@ describe("createGitLabClient", () => {
 
   test("getRawFile возвращает содержимое, параметризуя ref", async () => {
     let url = "";
-    const fetch = async (u: string) => {
-      url = u;
+    const fetch: typeof globalThis.fetch = async (input) => {
+      url = String(input);
       return textResponse("image: r/x:abc");
     };
     const c = createGitLabClient({ apiUrl: API, token: "tok", fetch });
@@ -77,8 +78,8 @@ describe("createGitLabClient", () => {
 
   test("getMergeRequestsForCommit бьёт в нужный endpoint", async () => {
     let url = "";
-    const fetch = async (u: string) => {
-      url = u;
+    const fetch: typeof globalThis.fetch = async (input) => {
+      url = String(input);
       return jsonResponse([{ iid: 42, title: "Fix", description: "d" }]);
     };
     const c = createGitLabClient({ apiUrl: API, token: "tok", fetch });
@@ -89,8 +90,8 @@ describe("createGitLabClient", () => {
 
   test("searchProjects возвращает список проектов", async () => {
     let url = "";
-    const fetch = async (u: string) => {
-      url = u;
+    const fetch: typeof globalThis.fetch = async (input) => {
+      url = String(input);
       return jsonResponse([{ id: 1, path_with_namespace: "india-2.0/ext/docgenerator" }]);
     };
     const c = createGitLabClient({ apiUrl: API, token: "tok", fetch });

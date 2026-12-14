@@ -17,7 +17,7 @@ describe("migrate", () => {
 });
 
 describe("services", () => {
-  test("upsertServices + listServices round-trip (imageTags массив)", () => {
+  test("reconcileServices + listServices round-trip (imageTags массив)", () => {
     const store = createStore(db);
     const svc: StoredService = {
       key: "external-services/services/docgenerator",
@@ -26,13 +26,13 @@ describe("services", () => {
       imageTags: ["687b98c9"],
       sourceRepo: null,
     };
-    store.upsertServices([svc]);
+    store.reconcileServices([svc]);
     expect(store.listServices()).toEqual([svc]);
   });
 
   test("setMapping/clearMapping обновляют sourceRepo", () => {
     const store = createStore(db);
-    store.upsertServices([
+    store.reconcileServices([
       { key: "k1", section: "s", name: "n", imageTags: [], sourceRepo: null },
     ]);
     store.setMapping("k1", "india-2.0/ext/n");
@@ -90,6 +90,14 @@ describe("migrate добавление колонок", () => {
   test("существующая таблица published_tasks без created_at/updated_at дополняется", () => {
     const raw = new Database(":memory:");
     raw.exec(`
+      CREATE TABLE services (
+        key TEXT PRIMARY KEY,
+        section TEXT NOT NULL,
+        name TEXT NOT NULL,
+        image_tags TEXT NOT NULL,
+        source_repo TEXT
+      );
+      INSERT INTO services VALUES ('k1', 's', 'n', '[]', 'group/repo');
       CREATE TABLE published_tasks (
         service_key TEXT NOT NULL,
         jira_key TEXT NOT NULL,
@@ -117,6 +125,7 @@ describe("migrate добавление колонок", () => {
       .get() as { title: string; status: string; created_at: string; updated_at: string };
     expect(row.created_at).toBe("");
     expect(row.updated_at).toBe("");
+    expect(createStore(raw).listServices()).toMatchObject([{ key: "k1", sourceRepo: "group/repo" }]);
   });
 });
 

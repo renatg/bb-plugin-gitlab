@@ -103,6 +103,97 @@ describe("server factory", () => {
   });
 });
 
+describe("refresh and cached services", () => {
+  const serviceKey = "external-services/services/demo";
+  const serviceFile = { type: "blob" as const, path: `${serviceKey}/values.yaml.gotmpl`, name: "values.yaml.gotmpl" };
+  const commit = { id: "abcdef0", short_id: "abcdef0", title: "", parent_ids: [], created_at: new Date().toISOString() };
+
+  test("ошибка Jira отклоняет refresh и сохраняет дату последнего успешного обновления", async () => {
+    let jiraAvailable = false;
+    const h = await host(stubGitlab({
+      getRepositoryTree: async () => [serviceFile],
+      getRawFile: async () => `image: r/demo:${commit.id}`,
+      getCommit: async () => ({ ...commit, message: "IND2-1" }),
+      listCommits: async () => [{ ...commit, message: "IND2-1" }],
+    }), {
+      async getIssue() {
+        if (!jiraAvailable) throw new Error("Jira request failed (401)");
+        return null;
+      },
+    });
+
+    await h.behavior.callRpc("refresh", {});
+    await h.behavior.callRpc("setMapping", { serviceKey, sourceRepo: "group/repo" });
+    const before = await h.behavior.callRpc("list", {});
+    await expect(h.behavior.callRpc("refresh", {})).rejects.toThrow("Jira request failed (401)");
+    expect(await h.behavior.callRpc("list", {})).toEqual(before);
+
+    jiraAvailable = true;
+    await expect(h.behavior.callRpc("refresh", {})).resolves.toEqual({ ok: true });
+  });
+
+  test("смена репозитория сбрасывает историю и курсор даже при совпадающем коммите", async () => {
+    let startReading!: () => void;
+    const reading = new Promise<void>((resolve) => { startReading = resolve; });
+    let finishReading!: () => void;
+    const readComplete = new Promise<void>((resolve) => { finishReading = resolve; });
+    const h = await host(stubGitlab({
+      getRepositoryTree: async () => [serviceFile],
+      getRawFile: async () => `image: r/demo:${commit.id}`,
+      getCommit: async () => ({ ...commit, message: "" }),
+      listCommits: async (repo) => {
+        if (repo === "group/old") {
+          startReading();
+          await readComplete;
+          return [{ ...commit, message: "IND2-1" }];
+        }
+        return [{ ...commit, message: "IND2-2" }];
+      },
+    }));
+
+    const listTasks = async () => {
+      const { sections } = await h.behavior.callRpc("list", {}) as {
+        sections: { services: { tasks: { jiraKey: string }[] }[] }[];
+      };
+      return sections[0].services[0].tasks.map(({ jiraKey }) => jiraKey);
+    };
+
+    await h.behavior.callRpc("refresh", {});
+    await h.behavior.callRpc("setMapping", { serviceKey, sourceRepo: "group/old" });
+    const refresh = h.behavior.callRpc("refresh", {});
+    await reading;
+    const changeMapping = h.behavior.callRpc("setMapping", { serviceKey, sourceRepo: "group/new" });
+    finishReading();
+    await Promise.all([refresh, changeMapping]);
+    expect(await listTasks()).toEqual([]);
+    await h.behavior.callRpc("refresh", {});
+    expect(await listTasks()).toEqual(["IND2-2"]);
+    await h.behavior.callRpc("setMapping", { serviceKey, sourceRepo: "group/new" });
+    expect(await listTasks()).toEqual(["IND2-2"]);
+  });
+
+  test("исчезнувшие сервисы скрываются, а при возвращении сохраняют маппинг", async () => {
+    let present = true;
+    const h = await host(stubGitlab({
+      getRepositoryTree: async () => present ? [serviceFile] : [],
+      getRawFile: async () => "image: r/demo:latest",
+    }));
+
+    await h.behavior.callRpc("refresh", {});
+    await h.behavior.callRpc("setMapping", { serviceKey, sourceRepo: "group/repo" });
+    present = false;
+    await h.behavior.callRpc("refresh", {});
+    expect(await h.behavior.callRpc("listServices", null)).toEqual({ services: [] });
+    expect(await h.behavior.callRpc("list", {})).toMatchObject({ sections: [] });
+
+    present = true;
+    await h.behavior.callRpc("refresh", {});
+    expect(await h.behavior.callRpc("listServices", null)).toMatchObject({
+      services: [{ key: serviceKey, sourceRepo: "group/repo" }],
+    });
+  });
+});
+
 describe("host selection", () => {
   async function hostWithDefaultClients(opts: {
     hostList?: ReturnType<typeof makeHostResponse>[];

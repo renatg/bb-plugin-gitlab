@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 import {
   collectTasksFromCommits,
   discoverServices,
-  enrichMissingTitles,
+  enrichIncompleteTasks,
   resolveDeployedCommit,
   syncService,
 } from "./sync";
@@ -291,7 +291,7 @@ describe("syncService", () => {
     expect(t.updatedAt).toBe("");
   });
 
-  test("enrichMissingTitles переобогащает только задачи с пустым заголовком", async () => {
+  test("enrichIncompleteTasks дополняет задачи без заголовка или дат", async () => {
     const tasks: PublishedTask[] = [
       {
         serviceKey: "k1",
@@ -316,6 +316,13 @@ describe("syncService", () => {
         deployedAt: "2026-01-02T00:00:00Z",
       },
     ];
+    tasks.push({
+      ...tasks[1],
+      jiraKey: "IND2-3",
+      commitSha: "c",
+      createdAt: "",
+      updatedAt: "",
+    });
     const store = {
       listTasks: () => tasks,
       upsertTasks: (incoming: PublishedTask[]) => {
@@ -339,12 +346,13 @@ describe("syncService", () => {
       },
     } as unknown as JiraClient;
 
-    const result = await enrichMissingTitles(jira, store, "k1");
+    const result = await enrichIncompleteTasks(jira, store, "k1");
 
-    expect(result.enriched).toBe(1);
-    expect(calls).toEqual(["IND2-1"]);
+    expect(result.enriched).toBe(2);
+    expect(calls).toEqual(["IND2-1", "IND2-3"]);
     expect(tasks[0].title).toBe("Fixed");
     expect(tasks[0].updatedAt).toBe("u1");
     expect(tasks[1].title).toBe("Already");
+    expect(tasks[2]).toMatchObject({ createdAt: "c1", updatedAt: "u1" });
   });
 });

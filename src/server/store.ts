@@ -8,7 +8,8 @@ export function migrate(db: Database.Database): void {
       section TEXT NOT NULL,
       name TEXT NOT NULL,
       image_tags TEXT NOT NULL,
-      source_repo TEXT
+      source_repo TEXT,
+      active INTEGER NOT NULL DEFAULT 1
     );
     CREATE TABLE IF NOT EXISTS published_tasks (
       service_key TEXT NOT NULL,
@@ -39,6 +40,9 @@ export function migrate(db: Database.Database): void {
   if (!hasColumn(db, "published_tasks", "updated_at")) {
     db.exec(`ALTER TABLE published_tasks ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''`);
   }
+  if (!hasColumn(db, "services", "active")) {
+    db.exec(`ALTER TABLE services ADD COLUMN active INTEGER NOT NULL DEFAULT 1`);
+  }
 }
 
 function hasColumn(db: Database.Database, table: string, column: string): boolean {
@@ -47,7 +51,7 @@ function hasColumn(db: Database.Database, table: string, column: string): boolea
 }
 
 export interface Store {
-  upsertServices(services: StoredService[]): void;
+  reconcileServices(services: StoredService[]): void;
   listServices(): StoredService[];
   setMapping(serviceKey: string, sourceRepo: string): void;
   clearMapping(serviceKey: string): void;
@@ -79,24 +83,31 @@ interface TaskRow {
 
 export function createStore(db: Database.Database): Store {
   const upsertServiceStmt = db.prepare(`
-    INSERT INTO services (key, section, name, image_tags, source_repo)
-    VALUES (@key, @section, @name, @image_tags, NULL)
+    INSERT INTO services (key, section, name, image_tags, active)
+    VALUES (@key, @section, @name, @image_tags, 1)
     ON CONFLICT(key) DO UPDATE SET
       section = excluded.section,
       name = excluded.name,
-      image_tags = excluded.image_tags
+      image_tags = excluded.image_tags,
+      active = 1
   `);
+  const deactivateServicesStmt = db.prepare(`UPDATE services SET active = 0 WHERE active = 1`);
 
   const listServicesStmt = db.prepare(
-    `SELECT key, section, name, image_tags, source_repo FROM services ORDER BY section, name`,
+    `SELECT key, section, name, image_tags, source_repo FROM services WHERE active = 1 ORDER BY section, name`,
   );
 
   const setMappingStmt = db.prepare(
-    `UPDATE services SET source_repo = @source_repo WHERE key = @key`,
+    `UPDATE services SET source_repo = @source_repo WHERE key = @key AND source_repo IS NOT @source_repo`,
   );
-  const clearMappingStmt = db.prepare(
-    `UPDATE services SET source_repo = NULL WHERE key = @key`,
-  );
+  const deleteTasksStmt = db.prepare(`DELETE FROM published_tasks WHERE service_key = ?`);
+  const deleteCursorStmt = db.prepare(`DELETE FROM sync_cursor WHERE service_key = ?`);
+  const changeMapping = db.transaction((serviceKey: string, sourceRepo: string | null) => {
+    const result = setMappingStmt.run({ key: serviceKey, source_repo: sourceRepo });
+    if (result.changes === 0) return;
+    deleteTasksStmt.run(serviceKey);
+    deleteCursorStmt.run(serviceKey);
+  });
 
   const upsertTaskStmt = db.prepare(`
     INSERT INTO published_tasks
@@ -110,14 +121,11 @@ export function createStore(db: Database.Database): Store {
       updated_at = excluded.updated_at
   `);
 
-  const listTasksStmt = sinceQuery =>
-    db.prepare(
-      sinceQuery
-        ? `SELECT service_key, jira_key, commit_sha, mr_iid, deployed_at, title, status, created_at, updated_at
-           FROM published_tasks WHERE service_key = ? AND deployed_at >= ? ORDER BY deployed_at DESC, jira_key`
-        : `SELECT service_key, jira_key, commit_sha, mr_iid, deployed_at, title, status, created_at, updated_at
-           FROM published_tasks WHERE service_key = ? ORDER BY deployed_at DESC, jira_key`,
-    );
+  const selectTasks = `SELECT service_key, jira_key, commit_sha, mr_iid, deployed_at, title, status, created_at, updated_at
+                       FROM published_tasks WHERE service_key = ?`;
+  const taskOrder = "ORDER BY deployed_at DESC, jira_key";
+  const listTasksStmt = db.prepare(`${selectTasks} ${taskOrder}`);
+  const listTasksSinceStmt = db.prepare(`${selectTasks} AND deployed_at >= ? ${taskOrder}`);
 
   const getCursorStmt = db.prepare(
     `SELECT commit_sha, synced_at FROM sync_cursor WHERE service_key = ?`,
@@ -151,8 +159,9 @@ export function createStore(db: Database.Database): Store {
   });
 
   return {
-    upsertServices(services) {
+    reconcileServices(services) {
       const tx = db.transaction((items: StoredService[]) => {
+        deactivateServicesStmt.run();
         for (const s of items) {
           upsertServiceStmt.run({
             key: s.key,
@@ -170,11 +179,11 @@ export function createStore(db: Database.Database): Store {
     },
 
     setMapping(serviceKey, sourceRepo) {
-      setMappingStmt.run({ key: serviceKey, source_repo: sourceRepo });
+      changeMapping(serviceKey, sourceRepo);
     },
 
     clearMapping(serviceKey) {
-      clearMappingStmt.run({ key: serviceKey });
+      changeMapping(serviceKey, null);
     },
 
     upsertTasks(tasks) {
@@ -197,9 +206,8 @@ export function createStore(db: Database.Database): Store {
     },
 
     listTasks(serviceKey, since) {
-      const stmt = listTasksStmt(!!since);
-      const params = since ? [serviceKey, since] : [serviceKey];
-      return (stmt.all(...params) as TaskRow[]).map(toTask);
+      const rows = since ? listTasksSinceStmt.all(serviceKey, since) : listTasksStmt.all(serviceKey);
+      return (rows as TaskRow[]).map(toTask);
     },
 
     getSyncCursor(serviceKey) {

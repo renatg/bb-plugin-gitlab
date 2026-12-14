@@ -197,26 +197,28 @@ export async function syncService(
 }
 
 /**
- * Переобогащает задачи с пустым заголовком (когда getIssue ранее упал/вернул 404),
- * чтобы починить «битые» строки после смены настроек Jira.
+ * Дополняет строки из старой схемы и повторяет запросы для ранее недоступных задач.
  */
-export async function enrichMissingTitles(
+export async function enrichIncompleteTasks(
   jira: JiraClient,
   store: Store,
   serviceKey: string,
 ): Promise<{ enriched: number }> {
-  const missing = store.listTasks(serviceKey).filter((t) => t.title === "");
+  const missing = store.listTasks(serviceKey).filter((t) => !t.title || !t.createdAt || !t.updatedAt);
+  let enriched = 0;
   for (const t of missing) {
     const issue = await jira.getIssue(t.jiraKey);
+    if (!issue) continue;
     store.upsertTasks([
       {
         ...t,
-        title: issue?.summary ?? "",
-        status: issue?.status ?? "",
-        createdAt: issue?.createdAt ?? t.createdAt,
-        updatedAt: issue?.updatedAt ?? t.updatedAt,
+        title: issue.summary || t.title,
+        status: issue.status || t.status,
+        createdAt: issue.createdAt || t.createdAt,
+        updatedAt: issue.updatedAt || t.updatedAt,
       },
     ]);
+    enriched += 1;
   }
-  return { enriched: missing.length };
+  return { enriched };
 }

@@ -4,8 +4,8 @@ import { createJiraClient } from "./jira";
 describe("createJiraClient", () => {
   test("getIssue ходит на /rest/api/2/ и возвращает key/summary/status/createdAt/updatedAt", async () => {
     let url = "";
-    const fetch = async (u: string) => {
-      url = u;
+    const fetch: typeof globalThis.fetch = async (input) => {
+      url = String(input);
       return new Response(
         JSON.stringify({
           key: "IND2-123",
@@ -35,8 +35,8 @@ describe("createJiraClient", () => {
 
   test("apiVersion передан явно — ходит на указанную версию", async () => {
     let url = "";
-    const fetch = async (u: string) => {
-      url = u;
+    const fetch: typeof globalThis.fetch = async (input) => {
+      url = String(input);
       return new Response(
         JSON.stringify({ key: "IND2-123", fields: { summary: "s", status: { name: "Done" } } }),
         { status: 200, headers: { "content-type": "application/json" } },
@@ -60,7 +60,7 @@ describe("createJiraClient", () => {
 
   test("отправляет Authorization: Bearer", async () => {
     let auth = "";
-    const fetch = async (_url: string, init?: RequestInit) => {
+    const fetch: typeof globalThis.fetch = async (_input, init) => {
       auth = new Headers(init?.headers).get("Authorization") ?? "";
       return new Response(
         JSON.stringify({ key: "K", fields: { summary: "s", status: { name: "Done" } } }),
