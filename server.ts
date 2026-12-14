@@ -4,7 +4,7 @@ import { createJiraClient, type JiraClient } from "./src/server/jira";
 import { hostContract } from "./src/server/hostContract";
 import { makeRemoteFetch } from "./src/server/remoteFetch";
 import { rpcContract } from "./src/server/rpcContract";
-import { discoverServices, syncService } from "./src/server/sync";
+import { discoverServices, enrichMissingTitles, syncService } from "./src/server/sync";
 import { createStore, migrate, type Store } from "./src/server/store";
 import type { StoredService } from "./src/server/types";
 
@@ -17,12 +17,14 @@ export interface ClientFactories {
   createJira: (opts: {
     baseUrl: string;
     token: string;
+    apiVersion?: string;
     fetch?: typeof fetch;
   }) => JiraClient;
 }
 
 const HOST_KEY = "host";
 const HOST_CALL_TIMEOUT_MS = 60000;
+const LAST_SYNC_KEY = "lastSyncAt";
 
 interface Settings {
   gitlabApiUrl: string;
@@ -30,6 +32,7 @@ interface Settings {
   gitopsProject: string;
   jiraBaseUrl: string;
   jiraToken?: string;
+  jiraApiVersion: string;
   jiraKeyPattern: string;
   periodDays: number;
 }
@@ -47,8 +50,9 @@ export function createPlugin(factories?: Partial<ClientFactories>) {
         label: "GitOps project",
         default: "india-2.0/infrastructure/devops/kubernetes-india-2-dev",
       },
-      jiraBaseUrl: { type: "string", label: "Jira base URL", default: "https://2pp.atlassian.net" },
+      jiraBaseUrl: { type: "string", label: "Jira base URL", default: "https://jira.2pp.dev" },
       jiraToken: { type: "string", label: "Jira token", secret: true },
+      jiraApiVersion: { type: "string", label: "Jira API version", default: "2" },
       jiraKeyPattern: { type: "string", label: "Jira key pattern", default: "(?:IND|IND2)-\\d+" },
       periodDays: { type: "number", label: "History period (days)", default: 90 },
     });
@@ -95,6 +99,7 @@ export function createPlugin(factories?: Partial<ClientFactories>) {
       const jira = createJira({
         baseUrl: s.jiraBaseUrl,
         token: s.jiraToken ?? "",
+        apiVersion: s.jiraApiVersion,
         ...(fetchImpl ? { fetch: fetchImpl } : {}),
       });
       return { gitlab, jira, keyPattern: new RegExp(s.jiraKeyPattern, "g"), periodDays: s.periodDays };
@@ -125,13 +130,24 @@ export function createPlugin(factories?: Partial<ClientFactories>) {
             sourceRepo: svc.sourceRepo,
             periodDays,
             keyPattern,
-            jiraBaseUrl: s.jiraBaseUrl,
           });
         } catch (err) {
           bb.log.error(`sync failed for ${svc.key}: ${(err as Error).message}`);
         }
         bb.realtime.publish("progress", { serviceKey: svc.key, stage: "done" });
       }
+
+      // Переобогащаем задачи с пустым заголовком (ранее битые getIssue).
+      for (const svc of services) {
+        if (!svc.sourceRepo) continue;
+        try {
+          await enrichMissingTitles(jira, store, svc.key);
+        } catch (err) {
+          bb.log.error(`enrich failed for ${svc.key}: ${(err as Error).message}`);
+        }
+      }
+
+      await bb.storage.kv.set(LAST_SYNC_KEY, new Date().toISOString());
       return { ok: true };
     }
 
@@ -139,7 +155,9 @@ export function createPlugin(factories?: Partial<ClientFactories>) {
       async refresh({ section }) {
         return refresh(section);
       },
-      list({ section, since }) {
+      async list({ section, since }) {
+        const s = await currentSettings();
+        const browse = s.jiraBaseUrl.replace(/\/+$/, "");
         const services = store.listServices().filter((svc) => !section || svc.section === section);
         const bySection = new Map<string, typeof services>();
         for (const svc of services) {
@@ -157,13 +175,16 @@ export function createPlugin(factories?: Partial<ClientFactories>) {
                 jiraKey: t.jiraKey,
                 title: t.title,
                 status: t.status,
-                link: t.link,
+                link: `${browse}/browse/${t.jiraKey}`,
+                createdAt: t.createdAt,
+                updatedAt: t.updatedAt,
                 commitSha: t.commitSha,
                 mrIid: t.mrIid,
                 deployedAt: t.deployedAt,
               })),
             })),
           })),
+          lastSyncAt: (await bb.storage.kv.get<string>(LAST_SYNC_KEY)) ?? null,
         };
       },
       listServices() {

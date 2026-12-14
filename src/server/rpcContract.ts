@@ -16,6 +16,8 @@ export const taskSchema = z.object({
   title: z.string(),
   status: z.string(),
   link: z.string(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
   commitSha: z.string(),
   mrIid: z.number().nullable(),
   deployedAt: z.string(),
@@ -47,6 +49,7 @@ export const rpcContract = defineRpcContract({
           services: z.array(serviceWithTasksSchema),
         }),
       ),
+      lastSyncAt: z.string().nullable(),
     }),
   },
   listServices: {

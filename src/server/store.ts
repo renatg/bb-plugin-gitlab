@@ -18,6 +18,8 @@ export function migrate(db: Database.Database): void {
       deployed_at TEXT NOT NULL,
       title TEXT NOT NULL DEFAULT '',
       status TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL DEFAULT '',
       link TEXT NOT NULL DEFAULT '',
       PRIMARY KEY (service_key, jira_key, commit_sha)
     );
@@ -29,6 +31,19 @@ export function migrate(db: Database.Database): void {
       synced_at TEXT NOT NULL
     );
   `);
+
+  // Append-only миграция для существующих БД (таблица уже без новых колонок).
+  if (!hasColumn(db, "published_tasks", "created_at")) {
+    db.exec(`ALTER TABLE published_tasks ADD COLUMN created_at TEXT NOT NULL DEFAULT ''`);
+  }
+  if (!hasColumn(db, "published_tasks", "updated_at")) {
+    db.exec(`ALTER TABLE published_tasks ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''`);
+  }
+}
+
+function hasColumn(db: Database.Database, table: string, column: string): boolean {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+  return cols.some((c) => c.name === column);
 }
 
 export interface Store {
@@ -58,7 +73,8 @@ interface TaskRow {
   deployed_at: string;
   title: string;
   status: string;
-  link: string;
+  created_at: string;
+  updated_at: string;
 }
 
 export function createStore(db: Database.Database): Store {
@@ -83,18 +99,23 @@ export function createStore(db: Database.Database): Store {
   );
 
   const upsertTaskStmt = db.prepare(`
-    INSERT OR IGNORE INTO published_tasks
-      (service_key, jira_key, commit_sha, mr_iid, deployed_at, title, status, link)
+    INSERT INTO published_tasks
+      (service_key, jira_key, commit_sha, mr_iid, deployed_at, title, status, created_at, updated_at)
     VALUES
-      (@serviceKey, @jiraKey, @commitSha, @mrIid, @deployedAt, @title, @status, @link)
+      (@serviceKey, @jiraKey, @commitSha, @mrIid, @deployedAt, @title, @status, @createdAt, @updatedAt)
+    ON CONFLICT(service_key, jira_key, commit_sha) DO UPDATE SET
+      title = excluded.title,
+      status = excluded.status,
+      created_at = excluded.created_at,
+      updated_at = excluded.updated_at
   `);
 
   const listTasksStmt = sinceQuery =>
     db.prepare(
       sinceQuery
-        ? `SELECT service_key, jira_key, commit_sha, mr_iid, deployed_at, title, status, link
+        ? `SELECT service_key, jira_key, commit_sha, mr_iid, deployed_at, title, status, created_at, updated_at
            FROM published_tasks WHERE service_key = ? AND deployed_at >= ? ORDER BY deployed_at DESC, jira_key`
-        : `SELECT service_key, jira_key, commit_sha, mr_iid, deployed_at, title, status, link
+        : `SELECT service_key, jira_key, commit_sha, mr_iid, deployed_at, title, status, created_at, updated_at
            FROM published_tasks WHERE service_key = ? ORDER BY deployed_at DESC, jira_key`,
     );
 
@@ -125,7 +146,8 @@ export function createStore(db: Database.Database): Store {
     deployedAt: row.deployed_at,
     title: row.title,
     status: row.status,
-    link: row.link,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
   });
 
   return {
@@ -166,7 +188,8 @@ export function createStore(db: Database.Database): Store {
             deployedAt: t.deployedAt,
             title: t.title,
             status: t.status,
-            link: t.link,
+            createdAt: t.createdAt,
+            updatedAt: t.updatedAt,
           });
         }
       });

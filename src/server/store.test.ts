@@ -48,7 +48,8 @@ describe("published_tasks", () => {
     jiraKey: "IND2-1",
     title: "t",
     status: "Done",
-    link: "https://jira/browse/IND2-1",
+    createdAt: "2026-01-15T00:00:00Z",
+    updatedAt: "2026-01-16T00:00:00Z",
     commitSha: "abc",
     mrIid: null,
     deployedAt: "2026-01-15T00:00:00Z",
@@ -70,6 +71,52 @@ describe("published_tasks", () => {
     expect(store.listTasks("k1", "2026-01-15T00:00:00Z").map((t) => t.jiraKey)).toEqual([
       "IND2-2",
     ]);
+  });
+
+  test("upsertTasks переобогащает существующую задачу (title/status/даты)", () => {
+    const store = createStore(db);
+    store.upsertTasks([task({ title: "", status: "" })]);
+    store.upsertTasks([
+      task({ title: "Fixed", status: "Done", updatedAt: "2026-02-02T00:00:00Z" }),
+    ]);
+    const [t] = store.listTasks("k1");
+    expect(t.title).toBe("Fixed");
+    expect(t.status).toBe("Done");
+    expect(t.updatedAt).toBe("2026-02-02T00:00:00Z");
+  });
+});
+
+describe("migrate добавление колонок", () => {
+  test("существующая таблица published_tasks без created_at/updated_at дополняется", () => {
+    const raw = new Database(":memory:");
+    raw.exec(`
+      CREATE TABLE published_tasks (
+        service_key TEXT NOT NULL,
+        jira_key TEXT NOT NULL,
+        commit_sha TEXT NOT NULL,
+        mr_iid INTEGER,
+        deployed_at TEXT NOT NULL,
+        title TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT '',
+        link TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY (service_key, jira_key, commit_sha)
+      );
+      INSERT INTO published_tasks
+        (service_key, jira_key, commit_sha, deployed_at)
+        VALUES ('k1', 'IND2-1', 'abc', '2026-01-15T00:00:00Z');
+    `);
+    migrate(raw);
+
+    const cols = (raw.prepare(`PRAGMA table_info(published_tasks)`).all() as { name: string }[])
+      .map((c) => c.name);
+    expect(cols).toContain("created_at");
+    expect(cols).toContain("updated_at");
+
+    const row = raw
+      .prepare(`SELECT title, status, created_at, updated_at FROM published_tasks`)
+      .get() as { title: string; status: string; created_at: string; updated_at: string };
+    expect(row.created_at).toBe("");
+    expect(row.updated_at).toBe("");
   });
 });
 

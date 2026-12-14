@@ -26,8 +26,11 @@ const SETTINGS = {
   gitlabApiUrl: "https://gl-1.2pp.dev/api/v4",
   gitlabToken: "tok",
   gitopsProject: "india-2.0/infrastructure/devops/kubernetes-india-2-dev",
-  jiraBaseUrl: "https://jira.example.com",
+  jiraBaseUrl: "https://jira.2pp.dev",
   jiraToken: "jtok",
+  jiraApiVersion: "2",
+  jiraKeyPattern: "(?:IND|IND2)-\\d+",
+  periodDays: 90,
 };
 
 async function host(gitlab: GitLabClient, jira: JiraClient = stubJira()) {
@@ -235,5 +238,40 @@ describe("host selection", () => {
     const plugin = createPlugin();
     await plugin(bb);
     expect(((await harness.behavior.callRpc("hosts", null)) as { hostId: string }).hostId).toBe("");
+  });
+});
+
+describe("list: link на лету и lastSyncAt", () => {
+  async function seededHost() {
+    const fake = createFakePluginHost({ pluginId: "gitlab", settings: SETTINGS });
+    const { bb, harness } = fake;
+    const plugin = createPlugin({ createGitLab: () => stubGitlab() });
+    await plugin(bb);
+    const db = bb.storage.database();
+    db.prepare(
+      `INSERT INTO services (key, section, name, image_tags, source_repo)
+       VALUES ('external-services/services/docgenerator', 'external-services', 'docgenerator', '[]', 'india-2.0/ext/docgenerator')`,
+    ).run();
+    db.prepare(
+      `INSERT INTO published_tasks (service_key, jira_key, commit_sha, deployed_at, title, status, created_at, updated_at)
+       VALUES ('external-services/services/docgenerator', 'IND2-1', 'abc', '2026-01-01T00:00:00Z', 'Fix thing', 'Done', '2026-01-01T00:00:00Z', '2026-01-02T00:00:00Z')`,
+    ).run();
+    return harness;
+  }
+
+  test("link строится из текущего jiraBaseUrl", async () => {
+    const h = await seededHost();
+    const res = (await h.behavior.callRpc("list", {})) as {
+      sections: { services: { tasks: { link: string; createdAt: string }[] }[] }[];
+    };
+    const t = res.sections[0].services[0].tasks[0];
+    expect(t.link).toBe("https://jira.2pp.dev/browse/IND2-1");
+    expect(t.createdAt).toBe("2026-01-01T00:00:00Z");
+  });
+
+  test("lastSyncAt null до первой синхронизации", async () => {
+    const h = await seededHost();
+    const res = (await h.behavior.callRpc("list", {})) as { lastSyncAt: string | null };
+    expect(res.lastSyncAt).toBeNull();
   });
 });

@@ -119,7 +119,6 @@ export interface SyncOpts {
   sourceRepo: string;
   periodDays: number;
   keyPattern: RegExp;
-  jiraBaseUrl: string;
   now?: Date;
 }
 
@@ -181,7 +180,8 @@ export async function syncService(
       jiraKey: col.jiraKey,
       title: issue?.summary ?? "",
       status: issue?.status ?? "",
-      link: issue?.url ?? `${opts.jiraBaseUrl.replace(/\/+$/, "")}/browse/${col.jiraKey}`,
+      createdAt: issue?.createdAt ?? "",
+      updatedAt: issue?.updatedAt ?? "",
       commitSha: col.commitSha,
       mrIid: col.mrIid,
       deployedAt: col.deployedAt,
@@ -194,4 +194,29 @@ export async function syncService(
   });
 
   return { added: tasks.length };
+}
+
+/**
+ * Переобогащает задачи с пустым заголовком (когда getIssue ранее упал/вернул 404),
+ * чтобы починить «битые» строки после смены настроек Jira.
+ */
+export async function enrichMissingTitles(
+  jira: JiraClient,
+  store: Store,
+  serviceKey: string,
+): Promise<{ enriched: number }> {
+  const missing = store.listTasks(serviceKey).filter((t) => t.title === "");
+  for (const t of missing) {
+    const issue = await jira.getIssue(t.jiraKey);
+    store.upsertTasks([
+      {
+        ...t,
+        title: issue?.summary ?? "",
+        status: issue?.status ?? "",
+        createdAt: issue?.createdAt ?? t.createdAt,
+        updatedAt: issue?.updatedAt ?? t.updatedAt,
+      },
+    ]);
+  }
+  return { enriched: missing.length };
 }

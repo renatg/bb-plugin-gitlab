@@ -2,13 +2,14 @@ import { describe, expect, test } from "vitest";
 import {
   collectTasksFromCommits,
   discoverServices,
+  enrichMissingTitles,
   resolveDeployedCommit,
   syncService,
 } from "./sync";
 import type { GitLabClient } from "./gitlab";
 import type { JiraClient } from "./jira";
 import type { Store } from "./store";
-import type { Commit, TreeEntry } from "./types";
+import type { Commit, PublishedTask, TreeEntry } from "./types";
 
 function makeTree(entries: Array<{ path: string; type?: "tree" | "blob" }>): TreeEntry[] {
   return entries.map((e) => ({
@@ -192,7 +193,8 @@ describe("syncService", () => {
         key,
         summary: `S ${key}`,
         status: "Done",
-        url: `https://jira.example.com/browse/${key}`,
+        createdAt: "2026-01-01T00:00:00Z",
+        updatedAt: "2026-01-02T00:00:00Z",
       }),
     } as unknown as JiraClient;
 
@@ -201,7 +203,6 @@ describe("syncService", () => {
       sourceRepo: "repo",
       periodDays: 90,
       keyPattern: /(?:IND|IND2)-\d+/g,
-      jiraBaseUrl: "https://jira.example.com",
     });
 
     expect(result.added).toBe(2);
@@ -226,7 +227,6 @@ describe("syncService", () => {
       sourceRepo: "repo",
       periodDays: 90,
       keyPattern: /IND2-\d+/g,
-      jiraBaseUrl: "https://jira.example.com",
     });
 
     expect(result.added).toBe(0);
@@ -246,7 +246,13 @@ describe("syncService", () => {
       getMergeRequestsForCommit: async () => [],
     } as unknown as GitLabClient;
     const jira = {
-      getIssue: async (key: string) => ({ key, summary: "s", status: "Done", url: `u/${key}` }),
+      getIssue: async (key: string) => ({
+        key,
+        summary: "s",
+        status: "Done",
+        createdAt: "2026-01-01T00:00:00Z",
+        updatedAt: "2026-01-02T00:00:00Z",
+      }),
     } as unknown as JiraClient;
 
     await syncService(gitlab, jira, store as Store, {
@@ -254,7 +260,6 @@ describe("syncService", () => {
       sourceRepo: "repo",
       periodDays: 90,
       keyPattern: /IND2-\d+/g,
-      jiraBaseUrl: "https://jira.example.com",
     });
 
     // только IND2-1 (новый коммит), IND2-3 на курсоре не обрабатывается
@@ -262,7 +267,7 @@ describe("syncService", () => {
     expect((tasks[0] as { jiraKey: string }).jiraKey).toBe("IND2-1");
   });
 
-  test("getIssue 404 → задача пишется с пустыми title/status и ссылкой", async () => {
+  test("getIssue 404 → задача пишется с пустыми title/status/датами", async () => {
     const { store, tasks } = makeStore(null);
     const gitlab = {
       getCommit: async (_p: string, sha: string) => commitBySha[sha],
@@ -276,13 +281,70 @@ describe("syncService", () => {
       sourceRepo: "repo",
       periodDays: 90,
       keyPattern: /IND2-\d+/g,
-      jiraBaseUrl: "https://jira.example.com",
     });
 
     expect(tasks).toHaveLength(1);
-    const t = tasks[0] as { title: string; status: string; link: string };
+    const t = tasks[0] as { title: string; status: string; createdAt: string; updatedAt: string };
     expect(t.title).toBe("");
     expect(t.status).toBe("");
-    expect(t.link).toBe("https://jira.example.com/browse/IND2-1");
+    expect(t.createdAt).toBe("");
+    expect(t.updatedAt).toBe("");
+  });
+
+  test("enrichMissingTitles переобогащает только задачи с пустым заголовком", async () => {
+    const tasks: PublishedTask[] = [
+      {
+        serviceKey: "k1",
+        jiraKey: "IND2-1",
+        title: "",
+        status: "",
+        createdAt: "",
+        updatedAt: "",
+        commitSha: "a",
+        mrIid: null,
+        deployedAt: "2026-01-01T00:00:00Z",
+      },
+      {
+        serviceKey: "k1",
+        jiraKey: "IND2-2",
+        title: "Already",
+        status: "Done",
+        createdAt: "c",
+        updatedAt: "u",
+        commitSha: "b",
+        mrIid: null,
+        deployedAt: "2026-01-02T00:00:00Z",
+      },
+    ];
+    const store = {
+      listTasks: () => tasks,
+      upsertTasks: (incoming: PublishedTask[]) => {
+        for (const t of incoming) {
+          const i = tasks.findIndex((x) => x.jiraKey === t.jiraKey);
+          if (i >= 0) tasks[i] = t;
+        }
+      },
+    } as unknown as Store;
+    const calls: string[] = [];
+    const jira = {
+      getIssue: async (key: string) => {
+        calls.push(key);
+        return {
+          key,
+          summary: "Fixed",
+          status: "In Progress",
+          createdAt: "c1",
+          updatedAt: "u1",
+        };
+      },
+    } as unknown as JiraClient;
+
+    const result = await enrichMissingTitles(jira, store, "k1");
+
+    expect(result.enriched).toBe(1);
+    expect(calls).toEqual(["IND2-1"]);
+    expect(tasks[0].title).toBe("Fixed");
+    expect(tasks[0].updatedAt).toBe("u1");
+    expect(tasks[1].title).toBe("Already");
   });
 });

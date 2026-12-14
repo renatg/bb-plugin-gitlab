@@ -60,7 +60,8 @@ export interface PublishedTask {
   jiraKey: string;
   title: string;
   status: string;
-  link: string;
+  createdAt: string;
+  updatedAt: string;
   commitSha: string;
   mrIid: number | null;
   deployedAt: string;
