@@ -68,11 +68,20 @@ describe("discoverServices", () => {
 });
 
 describe("resolveDeployedCommit", () => {
-  test("sha возвращает как есть", async () => {
-    const gitlab = {} as GitLabClient;
+  test("sha-тэг резолвится в полный id через getCommit", async () => {
+    const gitlab = {
+      getCommit: async () => ({
+        id: "687b98c9aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        short_id: "687b98c9",
+        title: "t",
+        message: "",
+        parent_ids: [],
+        created_at: "",
+      }),
+    } as unknown as GitLabClient;
     await expect(resolveDeployedCommit(gitlab, "repo", "687b98c9")).resolves.toEqual({
       kind: "sha",
-      sha: "687b98c9",
+      sha: "687b98c9aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     });
   });
 
@@ -161,12 +170,20 @@ describe("syncService", () => {
     return { store, mem, tasks };
   }
 
+  const FULL_A = "687b98c9aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+  const FULL_B = "aaaa1111bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+  const commitBySha: Record<string, Commit> = {
+    "687b98c9": commit({ id: FULL_A, message: "dev" }),
+    "aaaa1111": commit({ id: FULL_B, message: "dev" }),
+  };
+
   test("полная загрузка: пустой курсор → обход от коммита, курсор выставлен", async () => {
     const { store, mem } = makeStore(null);
     const gitlab = {
+      getCommit: async (_p: string, sha: string) => commitBySha[sha],
       listCommits: async () => [
-        commit({ id: "687b98c9", message: "fix IND2-1" }),
-        commit({ id: "aaaa1111", message: "fix IND2-3" }),
+        commit({ id: FULL_A, message: "fix IND2-1" }),
+        commit({ id: FULL_B, message: "fix IND2-3" }),
       ],
       getMergeRequestsForCommit: async () => [],
     } as unknown as GitLabClient;
@@ -188,16 +205,17 @@ describe("syncService", () => {
     });
 
     expect(result.added).toBe(2);
-    expect(mem.get("cursor:k1")).toEqual(expect.objectContaining({ commitSha: "687b98c9" }));
+    expect(mem.get("cursor:k1")).toEqual(expect.objectContaining({ commitSha: FULL_A }));
   });
 
   test("инкремент: задеплоенный коммит не изменился → ранний выход, 0 задач", async () => {
-    const { store, tasks, mem } = makeStore("687b98c9");
+    const { store, tasks, mem } = makeStore(FULL_A);
     let listCalls = 0;
     const gitlab = {
+      getCommit: async (_p: string, sha: string) => commitBySha[sha],
       listCommits: async () => {
         listCalls += 1;
-        return [commit({ id: "687b98c9", message: "fix IND2-1" })];
+        return [commit({ id: FULL_A, message: "fix IND2-1" })];
       },
       getMergeRequestsForCommit: async () => [],
     } as unknown as GitLabClient;
@@ -218,11 +236,12 @@ describe("syncService", () => {
   });
 
   test("инкремент: коммит продвинулся → обрабатываются только коммиты до курсора", async () => {
-    const { store, tasks } = makeStore("aaaa1111");
+    const { store, tasks } = makeStore(FULL_B);
     const gitlab = {
+      getCommit: async (_p: string, sha: string) => commitBySha[sha],
       listCommits: async () => [
-        commit({ id: "687b98c9", message: "fix IND2-1" }),
-        commit({ id: "aaaa1111", message: "fix IND2-3" }),
+        commit({ id: FULL_A, message: "fix IND2-1" }),
+        commit({ id: FULL_B, message: "fix IND2-3" }),
       ],
       getMergeRequestsForCommit: async () => [],
     } as unknown as GitLabClient;
@@ -246,7 +265,8 @@ describe("syncService", () => {
   test("getIssue 404 → задача пишется с пустыми title/status и ссылкой", async () => {
     const { store, tasks } = makeStore(null);
     const gitlab = {
-      listCommits: async () => [commit({ id: "687b98c9", message: "fix IND2-1" })],
+      getCommit: async (_p: string, sha: string) => commitBySha[sha],
+      listCommits: async () => [commit({ id: FULL_A, message: "fix IND2-1" })],
       getMergeRequestsForCommit: async () => [],
     } as unknown as GitLabClient;
     const jira = { getIssue: async () => null } as unknown as JiraClient;

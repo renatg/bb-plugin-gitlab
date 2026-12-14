@@ -54,7 +54,16 @@ export async function resolveDeployedCommit(
   tag: string,
 ): Promise<ResolvedCommit> {
   const kind = decomposeTag(tag);
-  if (kind === "sha") return { kind: "sha", sha: tag };
+  if (kind === "sha") {
+    try {
+      const commit = await gitlab.getCommit(sourceRepo, tag);
+      return { kind: "sha", sha: commit.id };
+    } catch (err) {
+      const status = (err as { status?: number }).status;
+      if (status === 404) return null;
+      throw err;
+    }
+  }
   if (kind === "latest") return { kind: "latest" };
   if (kind === "semver") {
     try {

@@ -66,15 +66,24 @@ export function createGitLabClient(opts: GitLabClientOptions): GitLabClient {
 
   return {
     async getRepositoryTree(projectId, opts = {}) {
-      const params = new URLSearchParams();
-      if (opts.path) params.set("path", opts.path);
-      if (opts.recursive) params.set("recursive", "true");
-      if (opts.perPage) params.set("per_page", String(opts.perPage));
-      const qs = params.toString();
-      const res = await request(
-        `/projects/${enc(projectId)}/repository/tree${qs ? `?${qs}` : ""}`,
-      );
-      return (await res.json()) as TreeEntry[];
+      const perPage = opts.perPage ?? 100;
+      const entries: TreeEntry[] = [];
+      let page = 1;
+      while (true) {
+        const params = new URLSearchParams();
+        if (opts.path) params.set("path", opts.path);
+        if (opts.recursive) params.set("recursive", "true");
+        params.set("per_page", String(perPage));
+        params.set("page", String(page));
+        const res = await request(
+          `/projects/${enc(projectId)}/repository/tree?${params.toString()}`,
+        );
+        const batch = (await res.json()) as TreeEntry[];
+        entries.push(...batch);
+        if (batch.length < perPage) break;
+        page += 1;
+      }
+      return entries;
     },
 
     async getRawFile(projectId, filePath, ref) {

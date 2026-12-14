@@ -33,6 +33,29 @@ describe("createGitLabClient", () => {
     expect(commits[0].id).toBe("aaa");
   });
 
+  test("getRepositoryTree пагинирует, пока страница полная", async () => {
+    const urls: string[] = [];
+    const fetch = async (url: string) => {
+      urls.push(url);
+      const page = Number(new URL(url).searchParams.get("page") ?? "1");
+      // 100 записей на pages 1-2, пустая на page 3
+      if (page >= 3) return jsonResponse([]);
+      const start = (page - 1) * 100;
+      const entries = Array.from({ length: 100 }, (_, i) => ({
+        type: "blob" as const,
+        path: `external-services/services/svc${start + i}/values.yaml.gotmpl`,
+        name: "values.yaml.gotmpl",
+      }));
+      return jsonResponse(entries);
+    };
+    const c = createGitLabClient({ apiUrl: API, token: "tok", fetch });
+    const tree = await c.getRepositoryTree("india-2.0/p", { recursive: true, perPage: 100 });
+    expect(tree).toHaveLength(200);
+    expect(tree[0]).toMatchObject({ type: "blob" });
+    // три запроса: page 1, 2, 3
+    expect(urls.map((u) => new URL(u).searchParams.get("page"))).toEqual(["1", "2", "3"]);
+  });
+
   test("getRawFile возвращает содержимое, параметризуя ref", async () => {
     let url = "";
     const fetch = async (u: string) => {
