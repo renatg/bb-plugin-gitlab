@@ -6,7 +6,7 @@ import { hostContract } from "./src/server/hostContract";
 import { createJiraKeyPattern, DEFAULT_JIRA_KEY_PATTERN } from "./src/server/keys";
 import { makeRemoteFetch } from "./src/server/remoteFetch";
 import { rpcContract } from "./src/server/rpcContract";
-import { discoverServices, enrichIncompleteTasks, readGitOpsService, syncService, type SyncOpts } from "./src/server/sync";
+import { discoverServices, enrichIncompleteTasks, readDeploymentHistory, readGitOpsService, syncService } from "./src/server/sync";
 import { createStore, migrate } from "./src/server/store";
 import type { StoredService } from "./src/server/types";
 
@@ -134,22 +134,12 @@ export function createPlugin(factories?: Partial<ClientFactories>) {
       const keyPattern = createJiraKeyPattern(s.jiraKeyPattern);
 
       let services: StoredService[];
-      let gitOpsHistory: SyncOpts["gitOpsHistory"];
       if (serviceKey !== undefined) {
         const service = store.listServices().find(
           (svc) => svc.key === serviceKey && (!section || svc.section === section),
         );
         if (!service) throw new Error(`Сервис ${serviceKey} не найден.`);
-        const path = `${service.key}/values.yaml.gotmpl`;
-        if (service.sourceRepo) {
-          const [latest] = await gitlab.listCommits(project, { path, firstParent: true, perPage: 1 });
-          if (!latest) throw new Error(`В GitOps не найдена история деплоев для ${service.name}.`);
-          gitOpsHistory = { project, path, tip: latest, latestOnly: true };
-        }
-        const discovered = await readGitOpsService(gitlab, project, path, gitOpsHistory?.tip.id);
-        const updated = { ...service, imageTags: discovered.imageTags };
-        store.upsertService(updated);
-        services = [updated];
+        services = [service];
       } else {
         const discovered = await discoverServices(gitlab, project);
         store.reconcileServices(discovered.map((service) => ({ ...service, sourceRepo: null })));
@@ -163,42 +153,43 @@ export function createPlugin(factories?: Partial<ClientFactories>) {
         bb.log.error(`${operation} failed for ${serviceKey}: ${message}`);
       }
 
+      const latestOnly = serviceKey !== undefined;
       for (const svc of services) {
-        if (!svc.sourceRepo) {
-          store.setServiceRefreshedAt(svc.key, new Date().toISOString());
-          continue;
-        }
         const failuresBeforeService = failures.length;
         bb.realtime.publish("progress", { environment, serviceKey: svc.key, stage: "sync" });
         try {
           let service = svc;
-          let history = gitOpsHistory;
-          if (serviceKey === undefined) {
-            const path = `${svc.key}/values.yaml.gotmpl`;
-            const [tip] = await gitlab.listCommits(project, { path, firstParent: true, perPage: 1 });
-            if (tip) {
-              const { imageTags } = await readGitOpsService(gitlab, project, path, tip.id);
-              service = { ...svc, imageTags };
-              store.upsertService(service);
-              history = { project, path, tip, latestOnly: false };
-            }
+          const path = `${svc.key}/values.yaml.gotmpl`;
+          const [tip] = await gitlab.listCommits(project, { path, firstParent: true, perPage: 1 });
+          const history = tip ? { project, path, tip, latestOnly } : undefined;
+          let deployment: Awaited<ReturnType<typeof readDeploymentHistory>> | undefined;
+          if (latestOnly && svc.sourceRepo && !history) {
+            throw new Error(`В GitOps не найдена история деплоев для ${svc.name}.`);
           }
-          await syncService(gitlab, jira, store, {
-            service,
-            sourceRepo: svc.sourceRepo,
-            periodDays: s.periodDays,
-            keyPattern,
-            gitOpsHistory: history,
-          });
+          if (history || latestOnly) {
+            const { imageTags } = await readGitOpsService(gitlab, project, path, history?.tip.id);
+            service = { ...svc, imageTags };
+            if (history) deployment = await readDeploymentHistory(gitlab, history, imageTags);
+            store.upsertService(service, deployment?.deployedAt);
+          }
+          if (svc.sourceRepo) {
+            await syncService(gitlab, jira, store, {
+              service,
+              sourceRepo: svc.sourceRepo,
+              periodDays: s.periodDays,
+              keyPattern,
+              gitOpsHistory: history && { ...history, snapshots: deployment?.snapshots },
+            });
+          }
         } catch (err) {
           recordFailure(svc.key, "sync", err);
         }
         try {
-          if (!gitOpsHistory) await enrichIncompleteTasks(jira, store, svc.key);
+          if (svc.sourceRepo && !latestOnly) await enrichIncompleteTasks(jira, store, svc.key);
         } catch (err) {
           recordFailure(svc.key, "enrich", err);
         }
-        if (failures.length === failuresBeforeService) {
+        if (svc.sourceRepo && failures.length === failuresBeforeService) {
           store.setServiceRefreshedAt(svc.key, new Date().toISOString());
         }
         bb.realtime.publish("progress", { environment, serviceKey: svc.key, stage: "done" });

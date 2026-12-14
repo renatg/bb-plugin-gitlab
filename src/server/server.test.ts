@@ -218,6 +218,14 @@ describe("refresh and cached services", () => {
     })(bb);
 
     await harness.behavior.callRpc("refresh", {});
+    expect(await harness.behavior.callRpc("list", {})).toMatchObject({
+      sections: [{
+        services: [
+          { key: anotherServiceKey },
+          { key: serviceKey, lastDeployedAt: sameTagValues.created_at, lastRefreshedAt: null, tasks: [] },
+        ],
+      }],
+    });
     await harness.behavior.callRpc("setMapping", { serviceKey, sourceRepo: "group/repo" });
     await harness.behavior.callRpc("setMapping", { serviceKey: anotherServiceKey, sourceRepo: "group/another" });
     const previousSync = "2026-01-01T00:00:00Z";
@@ -263,6 +271,7 @@ describe("refresh and cached services", () => {
           { key: anotherServiceKey, lastRefreshedAt: previousSync, tasks: [{ jiraKey: "IND-1" }] },
           {
             key: serviceKey,
+            lastDeployedAt: sameTagValues.created_at,
             lastRefreshedAt: refreshedAt,
             tasks: [{
               jiraKey: "EXS-1489",
@@ -281,7 +290,7 @@ describe("refresh and cached services", () => {
     expect(store.listTasks(anotherServiceKey)).toMatchObject([{ jiraKey: "IND-1" }]);
     expect(store.listServicesWithRefreshTime()).toMatchObject([
       { key: anotherServiceKey, lastRefreshedAt: previousSync },
-      { key: serviceKey, lastRefreshedAt: refreshedAt },
+      { key: serviceKey, lastDeployedAt: sameTagValues.created_at, lastRefreshedAt: null },
     ]);
     expect(store.listServices()).toMatchObject([
       { key: anotherServiceKey, sourceRepo: "group/another" },

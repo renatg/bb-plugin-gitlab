@@ -141,9 +141,15 @@ function ServicePanel({
                 </code>
               ))}
               <span className="basis-full text-xs text-muted-foreground">
-                {service.lastRefreshedAt ? (
-                  <>Обновлён <time dateTime={service.lastRefreshedAt}>{formatDateTime(service.lastRefreshedAt)}</time></>
+                {service.lastDeployedAt ? (
+                  <>Обновлён <time dateTime={service.lastDeployedAt}>{formatDateTime(service.lastDeployedAt)}</time></>
                 ) : "Дата обновления неизвестна"}
+              </span>
+              <span className="basis-full text-xs text-muted-foreground">
+                Актуализировано{" "}
+                {service.lastRefreshedAt ? (
+                  <time dateTime={service.lastRefreshedAt}>{formatDateTime(service.lastRefreshedAt)}</time>
+                ) : "—"}
               </span>
             </span>
             <span className="shrink-0 text-xs tabular-nums text-muted-foreground">

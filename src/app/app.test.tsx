@@ -44,6 +44,7 @@ const listResult = {
           name: "docgenerator",
           imageTags: ["687b98c9"],
           sourceRepo: "india-2.0/ext/docgenerator",
+          lastDeployedAt: new Date(2026, 11, 13, 9, 30).toISOString(),
           lastRefreshedAt: null,
           tasks: [
             {
@@ -66,6 +67,7 @@ const listResult = {
           name: "nomap",
           imageTags: ["latest"],
           sourceRepo: null,
+          lastDeployedAt: null,
           lastRefreshedAt: null,
           tasks: [],
         },
@@ -242,7 +244,11 @@ describe("DeployPanel", () => {
     await act(async () => finishRefresh({ ok: true }));
     expect(button.hasAttribute("disabled")).toBe(false);
     expect(list).toHaveBeenCalledTimes(2);
-    expect(within(toggle).getByText("14.12.2026 10:05").getAttribute("datetime")).toBe(refreshedAt);
+    const updatedAt = within(toggle).getByText("14.12.2026 10:05");
+    expect(updatedAt.getAttribute("datetime")).toBe(refreshedAt);
+    expect(updatedAt.parentElement?.textContent).toBe("Актуализировано 14.12.2026 10:05");
+    expect(within(toggle).getByText("13.12.2026 09:30").parentElement?.textContent)
+      .toBe("Обновлён 13.12.2026 09:30");
     expect(within(slot.getByRole("button", { name: /^nomap/ })).getByText("Дата обновления неизвестна")).toBeTruthy();
   });
 

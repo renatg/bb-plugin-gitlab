@@ -29,6 +29,7 @@ export const taskSchema = z.object({
 export type TaskDto = z.infer<typeof taskSchema>;
 
 export const serviceWithTasksSchema = serviceSchema.extend({
+  lastDeployedAt: z.string().nullable(),
   lastRefreshedAt: z.string().nullable(),
   tasks: z.array(taskSchema),
 });

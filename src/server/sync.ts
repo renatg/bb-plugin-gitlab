@@ -130,7 +130,23 @@ export interface SyncOpts {
   periodDays: number;
   keyPattern: RegExp;
   now?: Date;
-  gitOpsHistory?: { project: string; path: string; tip: Commit; latestOnly: boolean };
+  gitOpsHistory?: GitOpsHistory & { snapshots?: AsyncIterable<GitOpsSnapshot> };
+}
+
+interface GitOpsHistory {
+  project: string;
+  path: string;
+  tip: Commit;
+  latestOnly: boolean;
+}
+
+interface GitOpsSnapshot {
+  commit: Commit;
+  imageTags: string[];
+}
+
+function sameImageTags(left: string[], right: string[]): boolean {
+  return left.length === right.length && left.every((tag, index) => tag === right[index]);
 }
 
 async function resolveImage(
@@ -149,8 +165,8 @@ async function resolveImage(
 
 async function* olderGitOpsSnapshots(
   gitlab: GitLabClient,
-  history: NonNullable<SyncOpts["gitOpsHistory"]>,
-) {
+  history: GitOpsHistory,
+): AsyncGenerator<GitOpsSnapshot, void> {
   const perPage = 50;
   for (let page = 1; ; page += 1) {
     const commits = await gitlab.listCommits(history.project, {
@@ -168,6 +184,30 @@ async function* olderGitOpsSnapshots(
     }
     if (commits.length < perPage) return;
   }
+}
+
+export async function readDeploymentHistory(
+  gitlab: GitLabClient,
+  history: GitOpsHistory,
+  imageTags: string[],
+): Promise<{ deployedAt: string | null; snapshots: AsyncIterable<GitOpsSnapshot> }> {
+  const older = olderGitOpsSnapshots(gitlab, history);
+  if (!imageTags.some(Boolean)) return { deployedAt: null, snapshots: older };
+
+  let deployedAt = history.tip.created_at;
+  const scanned: GitOpsSnapshot[] = [];
+  for (let next = await older.next(); !next.done; next = await older.next()) {
+    const snapshot = next.value;
+    scanned.push(snapshot);
+    if (!sameImageTags(snapshot.imageTags, imageTags)) break;
+    deployedAt = snapshot.commit.created_at;
+  }
+
+  async function* snapshots() {
+    yield* scanned;
+    yield* older;
+  }
+  return { deployedAt, snapshots: snapshots() };
 }
 
 async function buildTasks(gitlab: GitLabClient, jira: JiraClient, opts: SyncOpts, commits: Commit[]) {
@@ -216,9 +256,8 @@ async function syncDeploymentHistory(
     added += tasks.length;
   }
 
-  for await (const snapshot of olderGitOpsSnapshots(gitlab, history)) {
-    const sameTags = snapshot.imageTags.length === current.imageTags.length &&
-      snapshot.imageTags.every((tag, index) => tag === current.imageTags[index]);
+  for await (const snapshot of history.snapshots ?? olderGitOpsSnapshots(gitlab, history)) {
+    const sameTags = sameImageTags(snapshot.imageTags, current.imageTags);
     const previousImage = sameTags ? current.image : await resolveImage(gitlab, opts.sourceRepo, snapshot.imageTags);
     if (previousImage?.tag !== current.image?.tag) {
       if (!history.latestOnly && Date.parse(current.commit.created_at) < since.getTime()) {

@@ -33,6 +33,7 @@ export function migrate(db: Database.Database): void {
         image_tags TEXT NOT NULL,
         active INTEGER NOT NULL DEFAULT 1,
         last_refreshed_at TEXT,
+        last_deployed_at TEXT,
         PRIMARY KEY (environment, key)
       );
       CREATE TABLE IF NOT EXISTS service_mappings (
@@ -75,6 +76,10 @@ export function migrate(db: Database.Database): void {
         PRIMARY KEY (environment, service_key)
       );
     `);
+
+    if (!hasColumn(db, "services", "last_deployed_at")) {
+      db.exec("ALTER TABLE services ADD COLUMN last_deployed_at TEXT");
+    }
 
     if (!legacy) {
       migrateEnvironmentMappings(db);
@@ -163,9 +168,9 @@ function hasColumn(db: Database.Database, table: string, column: string): boolea
 
 export interface Store {
   reconcileServices(services: StoredService[]): void;
-  upsertService(service: StoredService): void;
+  upsertService(service: StoredService, lastDeployedAt?: string | null): void;
   listServices(): StoredService[];
-  listServicesWithRefreshTime(): (StoredService & { lastRefreshedAt: string | null })[];
+  listServicesWithRefreshTime(): (StoredService & { lastDeployedAt: string | null; lastRefreshedAt: string | null })[];
   setServiceRefreshedAt(serviceKey: string, lastRefreshedAt: string): void;
   setMapping(serviceKey: string, sourceRepo: string): void;
   clearMapping(serviceKey: string): void;
@@ -185,6 +190,7 @@ interface ServiceRow {
   image_tags: string;
   source_repo: string | null;
   last_refreshed_at: string | null;
+  last_deployed_at: string | null;
 }
 
 interface TaskRow {
@@ -201,18 +207,20 @@ interface TaskRow {
 
 export function createStore(db: Database.Database, environment: Environment = DEFAULT_ENVIRONMENT): Store {
   const upsertServiceStmt = db.prepare(`
-    INSERT INTO services (environment, key, section, name, image_tags, active)
-    VALUES (@environment, @key, @section, @name, @image_tags, 1)
+    INSERT INTO services (environment, key, section, name, image_tags, active, last_deployed_at)
+    VALUES (@environment, @key, @section, @name, @image_tags, 1, @lastDeployedAt)
     ON CONFLICT(environment, key) DO UPDATE SET
       section = excluded.section,
       name = excluded.name,
       image_tags = excluded.image_tags,
+      last_deployed_at = COALESCE(excluded.last_deployed_at,
+        CASE WHEN services.image_tags = excluded.image_tags THEN services.last_deployed_at END),
       active = 1
   `);
   const deactivateServicesStmt = db.prepare(`UPDATE services SET active = 0 WHERE environment = @environment AND active = 1`);
 
   const listServicesStmt = db.prepare(
-    `SELECT s.key, s.section, s.name, s.image_tags, m.source_repo, s.last_refreshed_at
+    `SELECT s.key, s.section, s.name, s.image_tags, m.source_repo, s.last_refreshed_at, s.last_deployed_at
      FROM services s LEFT JOIN service_mappings m
        ON m.service_key = CASE s.key WHEN @oldKey THEN @newKey ELSE s.key END
      WHERE s.environment = @environment AND s.active = 1 ORDER BY s.section, s.name`,
@@ -234,6 +242,7 @@ export function createStore(db: Database.Database, environment: Environment = DE
   ));
   function deleteServiceHistory(scope: { environment: Environment; serviceKey: string }) {
     for (const stmt of deleteHistoryStmts) stmt.run(scope);
+    setLastRefreshedStmt.run({ ...scope, lastRefreshedAt: null });
   }
   const clearTasks = db.transaction((serviceKey: string) => deleteServiceHistory({ environment, serviceKey }));
   const changeMapping = db.transaction((serviceKey: string, sourceRepo: string | null) => {
@@ -319,13 +328,14 @@ export function createStore(db: Database.Database, environment: Environment = DE
     updatedAt: row.updated_at,
   });
 
-  function upsertService(service: StoredService) {
+  function upsertService(service: StoredService, lastDeployedAt: string | null = null) {
     upsertServiceStmt.run({
       environment,
       key: service.key,
       section: service.section,
       name: service.name,
       image_tags: JSON.stringify(service.imageTags),
+      lastDeployedAt,
     });
   }
 
@@ -360,7 +370,8 @@ export function createStore(db: Database.Database, environment: Environment = DE
     listServicesWithRefreshTime() {
       return (listServicesStmt.all(listScope) as ServiceRow[]).map((row) => ({
         ...toService(row),
-        lastRefreshedAt: row.last_refreshed_at,
+        lastDeployedAt: row.last_deployed_at,
+        lastRefreshedAt: row.source_repo === null ? null : row.last_refreshed_at,
       }));
     },
 
