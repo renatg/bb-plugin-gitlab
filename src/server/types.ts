@@ -45,3 +45,27 @@ export interface JiraIssue {
   status: string;
   url: string;
 }
+
+export interface StoredService {
+  key: string;
+  section: string;
+  name: string;
+  imageTags: string[];
+  sourceRepo: string | null;
+}
+
+export interface PublishedTask {
+  serviceKey: string;
+  jiraKey: string;
+  title: string;
+  status: string;
+  link: string;
+  commitSha: string;
+  mrIid: number | null;
+  deployedAt: string;
+}
+
+export interface SyncCursor {
+  commitSha: string;
+  syncedAt: string;
+}
