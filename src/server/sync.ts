@@ -3,7 +3,7 @@ import { parseImages, decomposeTag } from "./images";
 import type { JiraClient } from "./jira";
 import { extractJiraKeys } from "./keys";
 import type { Store } from "./store";
-import type { Commit, PublishedTask, StoredService } from "./types";
+import type { Commit, PublishedTask, StoredService, TaskDetails } from "./types";
 
 export interface DiscoveredService {
   section: string;
@@ -130,6 +130,7 @@ export interface SyncOpts {
   periodDays: number;
   keyPattern: RegExp;
   now?: Date;
+  deployedImage?: { tag: string; sha: string } | null;
   gitOpsHistory?: GitOpsHistory & { snapshots?: AsyncIterable<GitOpsSnapshot> };
 }
 
@@ -149,7 +150,7 @@ function sameImageTags(left: string[], right: string[]): boolean {
   return left.length === right.length && left.every((tag, index) => tag === right[index]);
 }
 
-async function resolveImage(
+export async function resolveImage(
   gitlab: GitLabClient,
   sourceRepo: string,
   imageTags: string[],
@@ -240,7 +241,9 @@ async function syncDeploymentHistory(
   const previousRef = cursor?.scanVersion === TASK_SCAN_VERSION ? cursor.gitOpsRef : undefined;
   if (previousRef === history.tip.id) return { added: 0 };
 
-  const latestImage = await resolveImage(gitlab, opts.sourceRepo, opts.service.imageTags);
+  const latestImage = opts.deployedImage === undefined
+    ? await resolveImage(gitlab, opts.sourceRepo, opts.service.imageTags)
+    : opts.deployedImage;
   if (history.latestOnly && !latestImage) throw new Error("Не удалось определить коммит текущего деплоя.");
   let current = { commit: history.tip, image: latestImage, imageTags: opts.service.imageTags };
   let added = 0;
@@ -309,6 +312,29 @@ async function listCommitsSince(
   }
 }
 
+export async function syncPendingTasks(
+  gitlab: GitLabClient,
+  jira: JiraClient,
+  store: Store,
+  opts: SyncOpts,
+  deployedSha: string | undefined,
+): Promise<void> {
+  const tasks = new Map<string, TaskDetails>();
+  if (deployedSha) {
+    const project = await gitlab.getProject(opts.sourceRepo);
+    if (project.default_branch) {
+      const head = await gitlab.getCommit(opts.sourceRepo, project.default_branch);
+      if (head.id !== deployedSha) {
+        const commits = await listCommitsSince(gitlab, opts.sourceRepo, `${deployedSha}..${head.id}`);
+        for (const { deployedAt: _committedAt, ...task } of await buildTasks(gitlab, jira, opts, commits)) {
+          if (!tasks.has(task.jiraKey)) tasks.set(task.jiraKey, task);
+        }
+      }
+    }
+  }
+  store.replacePendingTasks(opts.service.key, [...tasks.values()]);
+}
+
 export async function syncService(
   gitlab: GitLabClient,
   jira: JiraClient,
@@ -319,7 +345,9 @@ export async function syncService(
   const since = new Date(now.getTime() - opts.periodDays * 24 * 60 * 60 * 1000);
   if (opts.gitOpsHistory) return syncDeploymentHistory(gitlab, jira, store, opts, opts.gitOpsHistory, now, since);
 
-  const resolved = await resolveImage(gitlab, opts.sourceRepo, opts.service.imageTags);
+  const resolved = opts.deployedImage === undefined
+    ? await resolveImage(gitlab, opts.sourceRepo, opts.service.imageTags)
+    : opts.deployedImage;
   if (!resolved) return { added: 0 };
   const cursor = store.getSyncCursor(opts.service.key);
   // Курсоры старой версии требуют одного повторного прохода за настроенный период.

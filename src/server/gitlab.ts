@@ -96,8 +96,8 @@ export function createGitLabClient(opts: GitLabClientOptions): GitLabClient {
       return await res.text();
     },
 
-    async getCommit(projectId, sha) {
-      const res = await request(`/projects/${enc(projectId)}/repository/commits/${sha}`);
+    async getCommit(projectId, ref) {
+      const res = await request(`/projects/${enc(projectId)}/repository/commits/${encodeURIComponent(ref)}`);
       return (await res.json()) as Commit;
     },
 

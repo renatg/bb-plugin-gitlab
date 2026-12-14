@@ -6,7 +6,7 @@ import {
 } from "@/components/ui/dialog";
 import { Tooltip } from "@/components/ui/tooltip";
 import type { Environment } from "@/src/environments";
-import type { RpcContract, ServiceWithTasksDto, TaskDto } from "@/src/server/rpcContract";
+import type { RpcContract, ServiceWithTasksDto, TaskDetailsDto, TaskDto } from "@/src/server/rpcContract";
 
 type Sections = { section: string; services: ServiceWithTasksDto[] }[];
 type ServiceAction =
@@ -54,6 +54,39 @@ function loadSince(): string {
   }
 }
 
+function TaskList({ label, tasks }: { label: string; tasks: TaskDetailsDto[] }) {
+  return (
+    <ul role="list" aria-label={label} className="divide-y divide-border">
+      {tasks.map((task) => (
+        <li key={`${task.jiraKey}-${task.commitSha}`} className="px-4 py-2 pl-8">
+          <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-sm">
+            <a
+              href={task.link}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="shrink-0 font-medium text-primary hover:underline"
+            >
+              {task.jiraKey}
+            </a>
+            {task.title && <span className="min-w-0 break-words">{task.title}</span>}
+            {task.status && (
+              <span className="rounded bg-secondary px-1.5 py-0.5 text-xs text-muted-foreground">
+                {task.status}
+              </span>
+            )}
+          </div>
+          {(task.createdAt || task.updatedAt) && (
+            <div className="mt-0.5 flex flex-wrap gap-x-3 text-xs text-muted-foreground">
+              {task.createdAt && <span>создано {formatDate(task.createdAt)}</span>}
+              {task.updatedAt && <span>обновлено {formatDate(task.updatedAt)}</span>}
+            </div>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 function ServiceChanges({ service }: { service: ServiceWithTasksDto }) {
   const groups = new Map<string, { deployment: TaskDto["deployment"]; tasks: TaskDto[] }>();
   for (const task of service.tasks) {
@@ -68,6 +101,12 @@ function ServiceChanges({ service }: { service: ServiceWithTasksDto }) {
 
   return (
     <div className="divide-y divide-border border-t border-border">
+      {service.pendingTasks.length > 0 && (
+        <section>
+          <h3 className="bg-secondary/40 px-4 py-2 text-sm font-medium">Ещё не задеплоены</h3>
+          <TaskList label={`Ещё не задеплоены в сервисе ${service.name}`} tasks={service.pendingTasks} />
+        </section>
+      )}
       {[...groups].map(([id, { deployment, tasks }]) => (
         <section key={id}>
           <h3 className="flex flex-wrap items-baseline gap-x-3 bg-secondary/40 px-4 py-2 text-sm font-medium">
@@ -80,38 +119,10 @@ function ServiceChanges({ service }: { service: ServiceWithTasksDto }) {
               </>
             ) : "Версия деплоя неизвестна"}
           </h3>
-          <ul
-            role="list"
-            aria-label={deployment ? `Задачи версии ${deployment.imageTag}` : `Задачи сервиса ${service.name}`}
-            className="divide-y divide-border"
-          >
-            {tasks.map((task) => (
-              <li key={`${task.jiraKey}-${task.commitSha}`} className="px-4 py-2 pl-8">
-                <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-sm">
-                  <a
-                    href={task.link}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="shrink-0 font-medium text-primary hover:underline"
-                  >
-                    {task.jiraKey}
-                  </a>
-                  {task.title && <span className="min-w-0 break-words">{task.title}</span>}
-                  {task.status && (
-                    <span className="rounded bg-secondary px-1.5 py-0.5 text-xs text-muted-foreground">
-                      {task.status}
-                    </span>
-                  )}
-                </div>
-                {(task.createdAt || task.updatedAt) && (
-                  <div className="mt-0.5 flex flex-wrap gap-x-3 text-xs text-muted-foreground">
-                    {task.createdAt && <span>создано {formatDate(task.createdAt)}</span>}
-                    {task.updatedAt && <span>обновлено {formatDate(task.updatedAt)}</span>}
-                  </div>
-                )}
-              </li>
-            ))}
-          </ul>
+          <TaskList
+            label={deployment ? `Задачи версии ${deployment.imageTag}` : `Задачи сервиса ${service.name}`}
+            tasks={tasks}
+          />
         </section>
       ))}
     </div>
@@ -169,7 +180,7 @@ function ServicePanel({
               </span>
             </span>
             <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
-              Задач: {service.tasks.length}
+              Задач: {service.tasks.length + service.pendingTasks.length}
             </span>
           </button>
         </Tooltip>
@@ -179,7 +190,7 @@ function ServicePanel({
           variant="ghost"
           className="w-8 shrink-0 px-0"
           aria-label={`Обновить ${service.name}`}
-          hint="Найти задачи последнего деплоя"
+          hint="Найти задачи последнего деплоя и задачи, ожидающие деплоя"
           aria-busy={refreshing}
           disabled={actionsDisabled}
           onClick={onRefresh}
@@ -247,7 +258,7 @@ function ServicePanel({
             <p className="px-4 pb-3 text-xs text-muted-foreground">
               Исходный репозиторий не настроен («Маппинг»).
             </p>
-          ) : service.tasks.length === 0 ? (
+          ) : service.tasks.length === 0 && service.pendingTasks.length === 0 ? (
             <p className="px-4 pb-3 text-xs text-muted-foreground">Задачи не найдены за период.</p>
           ) : (
             <ServiceChanges service={service} />

@@ -55,7 +55,7 @@ export interface StoredService {
   sourceRepo: string | null;
 }
 
-export interface PublishedTask {
+export interface TaskDetails {
   serviceKey: string;
   jiraKey: string;
   title: string;
@@ -64,6 +64,9 @@ export interface PublishedTask {
   updatedAt: string;
   commitSha: string;
   mrIid: number | null;
+}
+
+export interface PublishedTask extends TaskDetails {
   deployedAt: string;
 }
 

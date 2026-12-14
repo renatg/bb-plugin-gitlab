@@ -1,6 +1,6 @@
 import type Database from "better-sqlite3";
 import { DEFAULT_ENVIRONMENT, ENVIRONMENTS, type Environment } from "../environments";
-import type { Deployment, PublishedTask, StoredService, SyncCursor } from "./types";
+import type { Deployment, PublishedTask, StoredService, SyncCursor, TaskDetails } from "./types";
 
 const HISTORY_TABLES = ["published_tasks", "deployment_tasks", "sync_cursor"] as const;
 // GitOps keeps the original Salesforce directory name in dev.
@@ -34,6 +34,7 @@ export function migrate(db: Database.Database): void {
         active INTEGER NOT NULL DEFAULT 1,
         last_refreshed_at TEXT,
         last_deployed_at TEXT,
+        pending_tasks TEXT NOT NULL DEFAULT '[]',
         PRIMARY KEY (environment, key)
       );
       CREATE TABLE IF NOT EXISTS service_mappings (
@@ -79,6 +80,9 @@ export function migrate(db: Database.Database): void {
 
     if (!hasColumn(db, "services", "last_deployed_at")) {
       db.exec("ALTER TABLE services ADD COLUMN last_deployed_at TEXT");
+    }
+    if (!hasColumn(db, "services", "pending_tasks")) {
+      db.exec("ALTER TABLE services ADD COLUMN pending_tasks TEXT NOT NULL DEFAULT '[]'");
     }
 
     if (!legacy) {
@@ -170,8 +174,13 @@ export interface Store {
   reconcileServices(services: StoredService[]): void;
   upsertService(service: StoredService, lastDeployedAt?: string | null): void;
   listServices(): StoredService[];
-  listServicesWithRefreshTime(): (StoredService & { lastDeployedAt: string | null; lastRefreshedAt: string | null })[];
+  listServicesWithRefreshTime(): (StoredService & {
+    lastDeployedAt: string | null;
+    lastRefreshedAt: string | null;
+    pendingTasks: TaskDetails[];
+  })[];
   setServiceRefreshedAt(serviceKey: string, lastRefreshedAt: string): void;
+  replacePendingTasks(serviceKey: string, tasks: TaskDetails[]): void;
   setMapping(serviceKey: string, sourceRepo: string): void;
   clearMapping(serviceKey: string): void;
   upsertTasks(tasks: PublishedTask[]): void;
@@ -191,6 +200,7 @@ interface ServiceRow {
   source_repo: string | null;
   last_refreshed_at: string | null;
   last_deployed_at: string | null;
+  pending_tasks: string;
 }
 
 interface TaskRow {
@@ -215,12 +225,13 @@ export function createStore(db: Database.Database, environment: Environment = DE
       image_tags = excluded.image_tags,
       last_deployed_at = COALESCE(excluded.last_deployed_at,
         CASE WHEN services.image_tags = excluded.image_tags THEN services.last_deployed_at END),
+      pending_tasks = CASE WHEN services.image_tags = excluded.image_tags THEN services.pending_tasks ELSE '[]' END,
       active = 1
   `);
   const deactivateServicesStmt = db.prepare(`UPDATE services SET active = 0 WHERE environment = @environment AND active = 1`);
 
   const listServicesStmt = db.prepare(
-    `SELECT s.key, s.section, s.name, s.image_tags, m.source_repo, s.last_refreshed_at, s.last_deployed_at
+    `SELECT s.key, s.section, s.name, s.image_tags, m.source_repo, s.last_refreshed_at, s.last_deployed_at, s.pending_tasks
      FROM services s LEFT JOIN service_mappings m
        ON m.service_key = CASE s.key WHEN @oldKey THEN @newKey ELSE s.key END
      WHERE s.environment = @environment AND s.active = 1 ORDER BY s.section, s.name`,
@@ -228,6 +239,9 @@ export function createStore(db: Database.Database, environment: Environment = DE
   const listScope = { environment, ...SALESFORCE_MAPPING_KEYS };
   const setLastRefreshedStmt = db.prepare(
     `UPDATE services SET last_refreshed_at = @lastRefreshedAt WHERE environment = @environment AND key = @serviceKey`,
+  );
+  const replacePendingTasksStmt = db.prepare(
+    `UPDATE services SET pending_tasks = @tasks WHERE environment = @environment AND key = @serviceKey`,
   );
 
   const serviceExistsStmt = db.prepare("SELECT 1 FROM services WHERE environment = @environment AND key = @serviceKey");
@@ -243,6 +257,7 @@ export function createStore(db: Database.Database, environment: Environment = DE
   function deleteServiceHistory(scope: { environment: Environment; serviceKey: string }) {
     for (const stmt of deleteHistoryStmts) stmt.run(scope);
     setLastRefreshedStmt.run({ ...scope, lastRefreshedAt: null });
+    replacePendingTasksStmt.run({ ...scope, tasks: "[]" });
   }
   const clearTasks = db.transaction((serviceKey: string) => deleteServiceHistory({ environment, serviceKey }));
   const changeMapping = db.transaction((serviceKey: string, sourceRepo: string | null) => {
@@ -372,11 +387,15 @@ export function createStore(db: Database.Database, environment: Environment = DE
         ...toService(row),
         lastDeployedAt: row.last_deployed_at,
         lastRefreshedAt: row.source_repo === null ? null : row.last_refreshed_at,
+        pendingTasks: JSON.parse(row.pending_tasks),
       }));
     },
 
     setServiceRefreshedAt(serviceKey, lastRefreshedAt) {
       setLastRefreshedStmt.run({ environment, lastRefreshedAt, serviceKey });
+    },
+    replacePendingTasks(serviceKey, tasks) {
+      replacePendingTasksStmt.run({ environment, serviceKey, tasks: JSON.stringify(tasks) });
     },
 
     setMapping(serviceKey, sourceRepo) {

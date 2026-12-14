@@ -211,7 +211,7 @@ describe("refresh and cached services", () => {
       createGitLab: () => stubGitlab({
         getRepositoryTree,
         getRawFile,
-        getCommit: async (_project, sha) => ({ ...commit, id: sha, message: title }),
+        getCommit: async (_project, ref) => ({ ...commit, id: ref === "main" ? commit.id : ref, message: title }),
         listCommits,
       }),
       createJira: () => ({ getIssue }),
@@ -328,13 +328,15 @@ describe("refresh and cached services", () => {
     expect(getIssue.mock.calls).toEqual([["IND2-1"], ["IND2-1"]]);
   });
 
-  test("общее обновление группирует задачи по нескольким деплоям и фильтрует по их датам", async () => {
+  test("общее обновление группирует задачи по деплоям и переносит ожидающие задачи в историю", async () => {
     const now = Date.now();
     const createdAt = (daysAgo: number) => new Date(now - daysAgo * 86_400_000).toISOString();
     const latestImage = "7f78d02d";
     const previousImage = "2.4.0";
     const previousSha = "abcdef1";
     const baseSha = "abcdef2";
+    const branch = "release/main";
+    const headSha = "abcdef3";
     const snapshots = [
       { ...commit, id: "latest-values", created_at: createdAt(0), tag: latestImage },
       { ...commit, id: "previous-values", created_at: createdAt(3), tag: previousImage },
@@ -345,6 +347,7 @@ describe("refresh and cached services", () => {
       const ranges: Record<string, string> = {
         [`${previousSha}..${latestImage}`]: "EXS-1",
         [`${baseSha}..${previousSha}`]: "EXS-2",
+        [`${latestImage}..${headSha}`]: "EXS-3",
       };
       return opts.refName && ranges[opts.refName] ? [{
         ...commit, id: opts.refName, message: ranges[opts.refName], created_at: createdAt(5),
@@ -353,9 +356,10 @@ describe("refresh and cached services", () => {
     const h = await host(stubGitlab({
       getRepositoryTree: async () => [serviceFile],
       getRawFile: async (_project, _path, ref) => (
-        `image: r/demo:${snapshots.find((snapshot) => snapshot.id === ref)?.tag ?? latestImage}`
+        `image: r/demo:${snapshots.find((snapshot) => snapshot.id === ref)?.tag ?? snapshots[0].tag}`
       ),
-      getCommit: async (_project, sha) => ({ ...commit, id: sha }),
+      getProject: async () => ({ id: 1, path_with_namespace: "group/repo", default_branch: branch }),
+      getCommit: async (_project, ref) => ({ ...commit, id: ref === branch ? headSha : ref }),
       getTag: async (_project, tag) => ({ name: tag, commit: { id: previousSha } }),
       listCommits,
     }));
@@ -364,24 +368,40 @@ describe("refresh and cached services", () => {
     await h.behavior.callRpc("refresh", {});
 
     expect(await h.behavior.callRpc("list", {})).toMatchObject({
-      sections: [{ services: [{ tasks: [
-        { jiraKey: "EXS-1", deployment: { imageTag: latestImage, deployedAt: createdAt(0) } },
-        { jiraKey: "EXS-2", deployment: { imageTag: previousImage, deployedAt: createdAt(3) } },
-      ] }] }],
+      sections: [{ services: [{
+        tasks: [
+          { jiraKey: "EXS-1", deployment: { imageTag: latestImage, deployedAt: createdAt(0) } },
+          { jiraKey: "EXS-2", deployment: { imageTag: previousImage, deployedAt: createdAt(3) } },
+        ],
+        pendingTasks: [{ jiraKey: "EXS-3", link: "https://jira.2pp.dev/browse/EXS-3" }],
+      }] }],
     });
     expect(await h.behavior.callRpc("list", { since: createdAt(2).slice(0, 10) })).toMatchObject({
-      sections: [{ services: [{ tasks: [{ jiraKey: "EXS-1" }] }] }],
+      sections: [{ services: [{ tasks: [{ jiraKey: "EXS-1" }], pendingTasks: [{ jiraKey: "EXS-3" }] }] }],
     });
 
     listCommits.mockClear();
     snapshots.unshift({ ...snapshots[0], id: "metadata-only" });
     await h.behavior.callRpc("refresh", {});
-    expect(listCommits.mock.calls.every(([project]) => project === SETTINGS.gitopsProject)).toBe(true);
+    expect(listCommits.mock.calls.filter(([project]) => project !== SETTINGS.gitopsProject)).toEqual([
+      ["group/repo", { refName: `${latestImage}..${headSha}`, page: 1, perPage: 100, since: undefined }],
+    ]);
     expect(await h.behavior.callRpc("list", {})).toMatchObject({
       sections: [{ services: [{ tasks: [
         { deployment: { id: "latest-values" } },
         { deployment: { id: "previous-values" } },
       ] }] }],
+    });
+
+    snapshots.unshift({ ...snapshots[0], id: "new-deployment", tag: headSha });
+    await h.behavior.callRpc("refresh", { serviceKey });
+    expect(await h.behavior.callRpc("list", {})).toMatchObject({
+      sections: [{ services: [{
+        pendingTasks: [],
+        tasks: expect.arrayContaining([
+          expect.objectContaining({ jiraKey: "EXS-3", deployment: expect.objectContaining({ imageTag: headSha }) }),
+        ]),
+      }] }],
     });
   });
 

@@ -46,6 +46,7 @@ const listResult = {
           sourceRepo: "india-2.0/ext/docgenerator",
           lastDeployedAt: new Date(2026, 11, 13, 9, 30).toISOString(),
           lastRefreshedAt: null,
+          pendingTasks: [],
           tasks: [
             {
               serviceKey: "external-services/services/docgenerator",
@@ -69,6 +70,7 @@ const listResult = {
           sourceRepo: null,
           lastDeployedAt: null,
           lastRefreshedAt: null,
+          pendingTasks: [],
           tasks: [],
         },
       ],
@@ -162,6 +164,7 @@ describe("DeployPanel", () => {
           ...listResult.sections[0],
           services: [{
             ...service,
+            pendingTasks: [{ ...task, jiraKey: "IND2-3", link: "https://jira/browse/IND2-3" }],
             tasks: [
               { ...task, deployment: { id: "gitops-2", imageTag: "7f78d02d", deployedAt: latestDate } },
               { ...task, jiraKey: "IND2-2", deployment: { id: "gitops-1", imageTag: "2.4.0", deployedAt: previousDate } },
@@ -170,7 +173,10 @@ describe("DeployPanel", () => {
         }],
       }),
     });
-    fireEvent.click(await slot.findByRole("button", { name: /^docgenerator/ }));
+    fireEvent.click(await slot.findByRole("button", { name: /^docgenerator.*Задач: 3/ }));
+    expect(slot.getByRole("heading", { name: "Ещё не задеплоены" })).toBeTruthy();
+    const pending = slot.getByRole("list", { name: "Ещё не задеплоены в сервисе docgenerator" });
+    expect(within(pending).getByRole("link", { name: "IND2-3" }).getAttribute("href")).toBe("https://jira/browse/IND2-3");
     const latest = slot.getByRole("heading", { name: "7f78d02d 12.12.2026 16:00" });
     expect(within(latest).getByText("12.12.2026 16:00").getAttribute("datetime")).toBe(latestDate);
     expect(slot.getByRole("heading", { name: "2.4.0 09.12.2026 11:15" })).toBeTruthy();

@@ -13,7 +13,7 @@ export const serviceSchema = z.object({
 });
 export type ServiceDto = z.infer<typeof serviceSchema>;
 
-export const taskSchema = z.object({
+const taskDetailsSchema = z.object({
   serviceKey: z.string(),
   jiraKey: z.string(),
   title: z.string(),
@@ -23,6 +23,10 @@ export const taskSchema = z.object({
   updatedAt: z.string(),
   commitSha: z.string(),
   mrIid: z.number().nullable(),
+});
+export type TaskDetailsDto = z.infer<typeof taskDetailsSchema>;
+
+export const taskSchema = taskDetailsSchema.extend({
   deployedAt: z.string(),
   deployment: z.object({ id: z.string(), imageTag: z.string(), deployedAt: z.string() }).optional(),
 });
@@ -32,6 +36,7 @@ export const serviceWithTasksSchema = serviceSchema.extend({
   lastDeployedAt: z.string().nullable(),
   lastRefreshedAt: z.string().nullable(),
   tasks: z.array(taskSchema),
+  pendingTasks: z.array(taskDetailsSchema),
 });
 export type ServiceWithTasksDto = z.infer<typeof serviceWithTasksSchema>;
 

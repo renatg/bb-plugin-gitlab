@@ -6,7 +6,10 @@ import { hostContract } from "./src/server/hostContract";
 import { createJiraKeyPattern, DEFAULT_JIRA_KEY_PATTERN } from "./src/server/keys";
 import { makeRemoteFetch } from "./src/server/remoteFetch";
 import { rpcContract } from "./src/server/rpcContract";
-import { discoverServices, enrichIncompleteTasks, readDeploymentHistory, readGitOpsService, syncService } from "./src/server/sync";
+import {
+  discoverServices, enrichIncompleteTasks, readDeploymentHistory, readGitOpsService, resolveImage, syncPendingTasks,
+  syncService,
+} from "./src/server/sync";
 import { createStore, migrate } from "./src/server/store";
 import type { StoredService } from "./src/server/types";
 
@@ -173,13 +176,21 @@ export function createPlugin(factories?: Partial<ClientFactories>) {
             store.upsertService(service, deployment?.deployedAt);
           }
           if (svc.sourceRepo) {
-            await syncService(gitlab, jira, store, {
+            const deployedImage = await resolveImage(gitlab, svc.sourceRepo, service.imageTags);
+            const syncOptions = {
               service,
               sourceRepo: svc.sourceRepo,
               periodDays: s.periodDays,
               keyPattern,
+              deployedImage,
               gitOpsHistory: history && { ...history, snapshots: deployment?.snapshots },
-            });
+            };
+            try {
+              await syncPendingTasks(gitlab, jira, store, syncOptions, deployedImage?.sha);
+            } catch (err) {
+              recordFailure(svc.key, "pending tasks", err);
+            }
+            await syncService(gitlab, jira, store, syncOptions);
           }
         } catch (err) {
           recordFailure(svc.key, "sync", err);
@@ -235,6 +246,7 @@ export function createPlugin(factories?: Partial<ClientFactories>) {
             section: sec,
             services: svcs.map((svc) => ({
               ...svc,
+              pendingTasks: svc.pendingTasks.map((task) => ({ ...task, link: `${browse}/browse/${task.jiraKey}` })),
               tasks: store.listTaskDeployments(svc.key, since).map((t) => ({
                 serviceKey: t.serviceKey,
                 jiraKey: t.jiraKey,
