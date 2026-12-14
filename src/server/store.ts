@@ -56,11 +56,13 @@ function hasColumn(db: Database.Database, table: string, column: string): boolea
 
 export interface Store {
   reconcileServices(services: StoredService[]): void;
+  upsertService(service: StoredService): void;
   listServices(): StoredService[];
   setMapping(serviceKey: string, sourceRepo: string): void;
   clearMapping(serviceKey: string): void;
   upsertTasks(tasks: PublishedTask[]): void;
   listTasks(serviceKey: string, since?: string): PublishedTask[];
+  clearTasks(serviceKey: string): void;
   getSyncCursor(serviceKey: string): SyncCursor | null;
   setSyncCursor(serviceKey: string, cursor: SyncCursor): void;
 }
@@ -106,11 +108,14 @@ export function createStore(db: Database.Database): Store {
   );
   const deleteTasksStmt = db.prepare(`DELETE FROM published_tasks WHERE service_key = ?`);
   const deleteCursorStmt = db.prepare(`DELETE FROM sync_cursor WHERE service_key = ?`);
-  const changeMapping = db.transaction((serviceKey: string, sourceRepo: string | null) => {
-    const result = setMappingStmt.run({ key: serviceKey, source_repo: sourceRepo });
-    if (result.changes === 0) return;
+  function deleteServiceHistory(serviceKey: string) {
     deleteTasksStmt.run(serviceKey);
     deleteCursorStmt.run(serviceKey);
+  }
+  const clearTasks = db.transaction(deleteServiceHistory);
+  const changeMapping = db.transaction((serviceKey: string, sourceRepo: string | null) => {
+    const result = setMappingStmt.run({ key: serviceKey, source_repo: sourceRepo });
+    if (result.changes > 0) deleteServiceHistory(serviceKey);
   });
 
   const upsertTaskStmt = db.prepare(`
@@ -164,21 +169,25 @@ export function createStore(db: Database.Database): Store {
     updatedAt: row.updated_at,
   });
 
+  function upsertService(service: StoredService) {
+    upsertServiceStmt.run({
+      key: service.key,
+      section: service.section,
+      name: service.name,
+      image_tags: JSON.stringify(service.imageTags),
+    });
+  }
+
   return {
     reconcileServices(services) {
       const tx = db.transaction((items: StoredService[]) => {
         deactivateServicesStmt.run();
-        for (const s of items) {
-          upsertServiceStmt.run({
-            key: s.key,
-            section: s.section,
-            name: s.name,
-            image_tags: JSON.stringify(s.imageTags),
-          });
-        }
+        for (const service of items) upsertService(service);
       });
       tx(services);
     },
+
+    upsertService,
 
     listServices() {
       return (listServicesStmt.all() as ServiceRow[]).map(toService);
@@ -215,6 +224,8 @@ export function createStore(db: Database.Database): Store {
       const rows = since ? listTasksSinceStmt.all(serviceKey, since) : listTasksStmt.all(serviceKey);
       return (rows as TaskRow[]).map(toTask);
     },
+
+    clearTasks,
 
     getSyncCursor(serviceKey) {
       const row = getCursorStmt.get(serviceKey) as

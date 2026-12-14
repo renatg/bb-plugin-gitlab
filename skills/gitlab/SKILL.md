@@ -59,7 +59,7 @@ merge-запросов; задача обогащается из Jira (заго�
 - `jiraBaseUrl` — базовый URL Jira (по умолчанию `https://jira.2pp.dev`).
 - `jiraToken` — токен Jira (secret).
 - `jiraApiVersion` — версия Jira REST API (по умолчанию `2`, self-hosted).
-- `jiraKeyPattern` — regex ключей Jira (по умолчанию `(?:IND|IND2)-\d+`).
+- `jiraKeyPattern` — regex ключей Jira (по умолчанию `\b[A-Z][A-Z0-9_]+-\d+\b`).
 - `periodDays` — период накопленной истории в днях (по умолчанию 90).
 
 ## Ограничения v1

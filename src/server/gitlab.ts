@@ -31,7 +31,7 @@ export interface GitLabClient {
   getTag(projectId: string, tag: string): Promise<{ name: string; commit: { id: string } }>;
   listCommits(
     projectId: string,
-    opts: { refName: string; since?: string; perPage?: number; page?: number },
+    opts: { refName?: string; path?: string; firstParent?: boolean; since?: string; perPage?: number; page?: number },
   ): Promise<Commit[]>;
   getMergeRequestsForCommit(projectId: string, sha: string): Promise<MergeRequestSummary[]>;
   searchProjects(search: string, opts?: { perPage?: number }): Promise<ProjectSummary[]>;
@@ -108,7 +108,9 @@ export function createGitLabClient(opts: GitLabClientOptions): GitLabClient {
 
     async listCommits(projectId, opts) {
       const params = new URLSearchParams();
-      params.set("ref_name", opts.refName);
+      if (opts.refName) params.set("ref_name", opts.refName);
+      if (opts.path) params.set("path", opts.path);
+      if (opts.firstParent) params.set("first_parent", "true");
       if (opts.since) params.set("since", opts.since);
       if (opts.perPage) params.set("per_page", String(opts.perPage));
       if (opts.page) params.set("page", String(opts.page));

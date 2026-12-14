@@ -37,7 +37,11 @@ export type ProjectSummaryDto = z.infer<typeof projectSummarySchema>;
 
 export const rpcContract = defineRpcContract({
   refresh: {
-    input: z.object({ section: z.string().optional() }).strict(),
+    input: z.object({ section: z.string().optional(), serviceKey: z.string().min(1).optional() }).strict(),
+    output: z.object({ ok: z.boolean() }),
+  },
+  clearTasks: {
+    input: z.object({ serviceKey: z.string().min(1) }).strict(),
     output: z.object({ ok: z.boolean() }),
   },
   list: {

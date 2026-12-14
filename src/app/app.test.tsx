@@ -19,6 +19,7 @@ async function render(rpc: Partial<PluginRpcTestHandlers<RpcContract>>) {
     rpc: {
       list: () => listResult,
       refresh: () => ({ ok: true }),
+      clearTasks: () => ({ ok: true }),
       listServices: () => ({ services: [] }),
       setMapping: () => ({ ok: true }),
       clearMapping: () => ({ ok: true }),
@@ -87,7 +88,7 @@ describe("DeployPanel", () => {
     // имя сервиса и тэг
     await slot.findByText("docgenerator");
     await slot.findByText("687b98c9");
-    fireEvent.click(await slot.findByRole("button", { name: /docgenerator/ }));
+    fireEvent.click(await slot.findByRole("button", { name: /^docgenerator/ }));
 
     // задача с ключом и ссылкой в новой вкладке
     await slot.findByText("IND2-1");
@@ -100,7 +101,7 @@ describe("DeployPanel", () => {
     await slot.findByText("nomap");
 
     // кнопка «Обновить» вызывает refresh
-    const btn = await slot.findByRole("button", { name: /Обновить/i });
+    const btn = await slot.findByRole("button", { name: "Обновить" });
     btn.click();
     expect(calls).toContain("list");
   });
@@ -108,7 +109,7 @@ describe("DeployPanel", () => {
   test("показывает даты создания/обновления и статус задачи", async () => {
     const rpc = { list: () => listResult };
     const slot = await render(rpc);
-    fireEvent.click(await slot.findByRole("button", { name: /docgenerator/ }));
+    fireEvent.click(await slot.findByRole("button", { name: /^docgenerator/ }));
     await slot.findByText(/создано/);
     await slot.findByText(/15\.01\.2026/);
     await slot.findByText(/обновлено 02\.02\.2026/);
@@ -118,7 +119,7 @@ describe("DeployPanel", () => {
   test("сервисы изначально свёрнуты и раскрываются независимо", async () => {
     const slot = await render({});
     const service = await slot.findByRole("button", { name: /docgenerator.*687b98c9.*Задач: 1/ });
-    const unmapped = slot.getByRole("button", { name: /nomap/ });
+    const unmapped = slot.getByRole("button", { name: /^nomap/ });
     expect(service.getAttribute("aria-expanded")).toBe("false");
     expect(slot.queryByRole("list", { name: /Задачи сервиса/ })).toBeNull();
 
@@ -148,6 +149,56 @@ describe("DeployPanel", () => {
     };
     const slot = await render(rpc);
     await slot.findByText(/Обновлено:/);
+  });
+
+  test("кнопка возле сервиса обновляет только его и сохраняет состояние карточки", async () => {
+    let finishRefresh!: (value: { ok: boolean }) => void;
+    const pending = new Promise<{ ok: boolean }>((resolve) => { finishRefresh = resolve; });
+    const refresh = vi.fn(() => pending);
+    const list = vi.fn(() => listResult);
+    const slot = await render({ refresh, list });
+    const toggle = await slot.findByRole("button", { name: /^docgenerator/ });
+    const button = slot.getByRole("button", { name: "Обновить docgenerator" });
+    const other = slot.getByRole("button", { name: "Обновить nomap" });
+    fireEvent.click(button);
+    await waitFor(() => expect(refresh).toHaveBeenCalledExactlyOnceWith({
+      serviceKey: "external-services/services/docgenerator",
+    }));
+    expect(button.getAttribute("aria-busy")).toBe("true");
+    expect(other.getAttribute("aria-busy")).toBe("false");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+
+    await act(async () => finishRefresh({ ok: true }));
+    expect(button.hasAttribute("disabled")).toBe(false);
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+
+  test("очищает задачи выбранного сервиса и перечитывает список", async () => {
+    let cleared = false;
+    const clearTasks = vi.fn(() => {
+      cleared = true;
+      return { ok: true };
+    });
+    const slot = await render({
+      clearTasks,
+      list: () => cleared ? {
+        ...listResult,
+        sections: listResult.sections.map((section) => ({
+          ...section,
+          services: section.services.map((service) => (
+            service.name === "docgenerator" ? { ...service, tasks: [] } : service
+          )),
+        })),
+      } : listResult,
+    });
+    fireEvent.click(await slot.findByRole("button", { name: /^docgenerator/ }));
+    await slot.findByRole("link", { name: "IND2-1" });
+    fireEvent.click(slot.getByRole("button", { name: "Очистить задачи docgenerator" }));
+    await slot.findByText("Задачи не найдены за период.");
+    expect(clearTasks).toHaveBeenCalledExactlyOnceWith({
+      serviceKey: "external-services/services/docgenerator",
+    });
+    expect(slot.queryByRole("link", { name: "IND2-1" })).toBeNull();
   });
 
   test("переключение на вкладку «Маппинг» показывает список сервисов", async () => {
@@ -257,6 +308,23 @@ describe("DeployPanel", () => {
     const input = await slot.findByLabelText("Дата начала");
     fireEvent.change(input, { target: { value: "2026-01-15" } });
     expect(localStorage.getItem(SINCE_KEY)).toBe("2026-01-15");
+  });
+
+  test("сброс сохранённой даты загружает задачи за весь период", async () => {
+    localStorage.setItem(SINCE_KEY, "2026-02-01");
+    const list = vi.fn(({ since }: { since?: string }) => (
+      since ? { ...listResult, sections: [] } : listResult
+    ));
+    const slot = await render({ list });
+    await slot.findByText(/Нет сервисов/);
+    expect(list).toHaveBeenLastCalledWith({ since: "2026-02-01" });
+
+    fireEvent.click(slot.getByRole("button", { name: "Сбросить дату" }));
+    await slot.findByText("docgenerator");
+    expect(list).toHaveBeenLastCalledWith({});
+    expect(localStorage.getItem(SINCE_KEY)).toBeNull();
+    expect(slot.getByLabelText("Дата начала")).toHaveProperty("value", "");
+    expect(slot.getByText("За весь период")).toBeTruthy();
   });
 
   test("завершение refresh запрашивает актуальный фильтр и игнорирует запоздавший ответ", async () => {

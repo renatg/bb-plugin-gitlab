@@ -3,6 +3,7 @@ import { createFakePluginHost, makeHostResponse } from "@get-bb/plugin-sdk/testi
 import { createPlugin } from "../../server";
 import type { GitLabClient } from "./gitlab";
 import type { JiraClient } from "./jira";
+import { createStore } from "./store";
 
 function stubGitlab(over: Partial<GitLabClient> = {}): GitLabClient {
   return {
@@ -106,7 +107,102 @@ describe("server factory", () => {
 describe("refresh and cached services", () => {
   const serviceKey = "external-services/services/demo";
   const serviceFile = { type: "blob" as const, path: `${serviceKey}/values.yaml.gotmpl`, name: "values.yaml.gotmpl" };
-  const commit = { id: "abcdef0", short_id: "abcdef0", title: "", parent_ids: [], created_at: new Date().toISOString() };
+  const commit = { id: "abcdef0", short_id: "abcdef0", title: "", message: "", parent_ids: [], created_at: new Date().toISOString() };
+
+  test("обновляет только разницу двух деплоев, в том числе после очистки задач", async () => {
+    const anotherServiceKey = "external-services/services/another";
+    const anotherFile = { ...serviceFile, path: `${anotherServiceKey}/values.yaml.gotmpl` };
+    const previousSha = "abcdef1";
+    const latestValues = { ...commit, id: "latest-values" };
+    const sameTagValues = { ...commit, id: "same-tag-values" };
+    const previousValues = { ...commit, id: "previous-values" };
+    const getRepositoryTree = vi.fn(async () => [serviceFile, anotherFile]);
+    const getRawFile = vi.fn<GitLabClient["getRawFile"]>(async (_project, path, ref) => {
+      if (path === anotherFile.path) return "image: r/another:latest";
+      const tag = ref === previousValues.id ? previousSha : commit.id;
+      return `image: r/demo:${tag}`;
+    });
+    const title = "EXS-1489 Add AGENTS.md and CHANGELOG.md";
+    const listCommits = vi.fn<GitLabClient["listCommits"]>(async (project, opts) => {
+      if (project === SETTINGS.gitopsProject) {
+        return opts.perPage === 1 ? [latestValues] : [latestValues, sameTagValues, previousValues];
+      }
+      return [{ ...commit, title, message: title }];
+    });
+    const getIssue = vi.fn(async (key: string) => ({
+      key, summary: "Add AGENTS.md and CHANGELOG.md", status: "Done", createdAt: commit.created_at, updatedAt: commit.created_at,
+    }));
+    const { bb, harness } = createFakePluginHost({ pluginId: "gitlab", settings: SETTINGS });
+    await createPlugin({
+      createGitLab: () => stubGitlab({
+        getRepositoryTree,
+        getRawFile,
+        getCommit: async (_project, sha) => ({ ...commit, id: sha, message: title }),
+        listCommits,
+      }),
+      createJira: () => ({ getIssue }),
+    })(bb);
+
+    await harness.behavior.callRpc("refresh", {});
+    await harness.behavior.callRpc("setMapping", { serviceKey, sourceRepo: "group/repo" });
+    await harness.behavior.callRpc("setMapping", { serviceKey: anotherServiceKey, sourceRepo: "group/another" });
+    const previousSync = "2026-01-01T00:00:00Z";
+    await bb.storage.kv.set("lastSyncAt", previousSync);
+    const store = createStore(bb.storage.database());
+    const cursor = { commitSha: commit.id, syncedAt: previousSync, scanVersion: 2 };
+    store.setSyncCursor(serviceKey, cursor);
+    store.setSyncCursor(anotherServiceKey, cursor);
+    store.upsertTasks([{
+      serviceKey: anotherServiceKey,
+      jiraKey: "IND-1",
+      title: "Another service task",
+      status: "Done",
+      createdAt: commit.created_at,
+      updatedAt: commit.created_at,
+      commitSha: commit.id,
+      mrIid: null,
+      deployedAt: commit.created_at,
+    }]);
+    getRepositoryTree.mockClear();
+    getRawFile.mockClear();
+
+    await expect(harness.behavior.callRpc("refresh", { serviceKey })).resolves.toEqual({ ok: true });
+
+    expect(getRepositoryTree).not.toHaveBeenCalled();
+    expect(getRawFile.mock.calls).toEqual([
+      [SETTINGS.gitopsProject, serviceFile.path, latestValues.id],
+      [SETTINGS.gitopsProject, serviceFile.path, sameTagValues.id],
+      [SETTINGS.gitopsProject, serviceFile.path, previousValues.id],
+    ]);
+    expect(listCommits.mock.calls.filter(([project]) => project !== SETTINGS.gitopsProject)).toEqual([
+      ["group/repo", { refName: `${previousSha}..${commit.id}`, perPage: 100, page: 1, since: undefined }],
+    ]);
+    expect(getIssue).toHaveBeenCalledExactlyOnceWith("EXS-1489");
+    expect(store.getSyncCursor(serviceKey)).toEqual(cursor);
+    expect(await harness.behavior.callRpc("list", {})).toMatchObject({
+      sections: [{
+        services: [
+          { key: anotherServiceKey, tasks: [{ jiraKey: "IND-1" }] },
+          { key: serviceKey, tasks: [{ jiraKey: "EXS-1489" }] },
+        ],
+      }],
+      lastSyncAt: previousSync,
+    });
+
+    await expect(harness.behavior.callRpc("clearTasks", { serviceKey })).resolves.toEqual({ ok: true });
+    expect(store.listTasks(serviceKey)).toEqual([]);
+    expect(store.getSyncCursor(serviceKey)).toBeNull();
+    expect(store.getSyncCursor(anotherServiceKey)).toEqual(cursor);
+    expect(store.listTasks(anotherServiceKey)).toMatchObject([{ jiraKey: "IND-1" }]);
+    expect(store.listServices()).toMatchObject([
+      { key: anotherServiceKey, sourceRepo: "group/another" },
+      { key: serviceKey, sourceRepo: "group/repo", imageTags: [commit.id] },
+    ]);
+
+    await harness.behavior.callRpc("refresh", { serviceKey });
+    expect(store.listTasks(serviceKey)).toMatchObject([{ jiraKey: "EXS-1489" }]);
+    expect(store.getSyncCursor(serviceKey)).toBeNull();
+  });
 
   test("запрашивает повторяющийся ключ Jira один раз за обновление, включая 404", async () => {
     const anotherServiceKey = "external-services/services/another";

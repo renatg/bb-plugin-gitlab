@@ -1,9 +1,23 @@
 import { describe, expect, test } from "vitest";
-import { extractJiraKeys } from "./keys";
+import { createJiraKeyPattern, DEFAULT_JIRA_KEY_PATTERN, extractJiraKeys } from "./keys";
 
 const DEFAULT = /(?:IND|IND2)-\d+/g;
 
 describe("extractJiraKeys", () => {
+  test.each([DEFAULT_JIRA_KEY_PATTERN, "(?:IND|IND2)-\\d+"])(
+    "находит EXS-1489 с текущей и сохранённой старой настройкой (%s)",
+    (configured) => {
+      expect(extractJiraKeys(
+        "EXS-1489 Add AGENTS.md and CHANGELOG.md, related IND2-2 and TEAM_1-3",
+        createJiraKeyPattern(configured),
+      )).toEqual(["EXS-1489", "IND2-2", "TEAM_1-3"]);
+    },
+  );
+
+  test("сохраняет явно заданный фильтр проектов", () => {
+    expect(extractJiraKeys("EXS-1489 and OPS-17", createJiraKeyPattern("OPS-\\d+"))).toEqual(["OPS-17"]);
+  });
+
   test("находит ключи в тексте", () => {
     expect(extractJiraKeys("fix IND2-1234 and IND-99", DEFAULT)).toEqual([
       "IND2-1234",

@@ -2,9 +2,10 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { createGitLabClient, type GitLabClient } from "./src/server/gitlab";
 import { cacheJiraLookups, createJiraClient, type JiraClient } from "./src/server/jira";
 import { hostContract } from "./src/server/hostContract";
+import { createJiraKeyPattern, DEFAULT_JIRA_KEY_PATTERN } from "./src/server/keys";
 import { makeRemoteFetch } from "./src/server/remoteFetch";
 import { rpcContract } from "./src/server/rpcContract";
-import { discoverServices, enrichIncompleteTasks, syncService } from "./src/server/sync";
+import { discoverServices, enrichIncompleteTasks, readGitOpsService, syncService, type SyncOpts } from "./src/server/sync";
 import { createStore, migrate, type Store } from "./src/server/store";
 import type { StoredService } from "./src/server/types";
 
@@ -53,7 +54,7 @@ export function createPlugin(factories?: Partial<ClientFactories>) {
       jiraBaseUrl: { type: "string", label: "Jira base URL", default: "https://jira.2pp.dev" },
       jiraToken: { type: "string", label: "Jira token", secret: true },
       jiraApiVersion: { type: "string", label: "Jira API version", default: "2" },
-      jiraKeyPattern: { type: "string", label: "Jira key pattern", default: "(?:IND|IND2)-\\d+" },
+      jiraKeyPattern: { type: "string", label: "Jira key pattern", default: DEFAULT_JIRA_KEY_PATTERN },
       periodDays: { type: "number", label: "History period (days)", default: 90 },
     });
 
@@ -110,26 +111,37 @@ export function createPlugin(factories?: Partial<ClientFactories>) {
         apiVersion: s.jiraApiVersion,
         ...(fetchImpl ? { fetch: fetchImpl } : {}),
       });
-      return { gitlab, jira, keyPattern: new RegExp(s.jiraKeyPattern, "g"), periodDays: s.periodDays };
+      return { gitlab, jira, settings: s };
     }
 
-    async function refresh(section?: string) {
-      const { gitlab, jira: jiraClient, keyPattern, periodDays } = await buildClients();
+    async function refresh({ section, serviceKey }: { section?: string; serviceKey?: string }) {
+      const { gitlab, jira: jiraClient, settings: s } = await buildClients();
       const jira = cacheJiraLookups(jiraClient);
-      const s = await currentSettings();
+      const keyPattern = createJiraKeyPattern(s.jiraKeyPattern);
 
-      const discovered = await discoverServices(gitlab, s.gitopsProject);
-      store.reconcileServices(
-        discovered.map<StoredService>((d) => ({
-          key: d.key,
-          section: d.section,
-          name: d.name,
-          imageTags: d.imageTags,
-          sourceRepo: null,
-        })),
-      );
+      let services: StoredService[];
+      let gitOpsHistory: SyncOpts["gitOpsHistory"];
+      if (serviceKey !== undefined) {
+        const service = store.listServices().find(
+          (svc) => svc.key === serviceKey && (!section || svc.section === section),
+        );
+        if (!service) throw new Error(`Сервис ${serviceKey} не найден.`);
+        const path = `${service.key}/values.yaml.gotmpl`;
+        if (service.sourceRepo) {
+          const [latest] = await gitlab.listCommits(s.gitopsProject, { path, firstParent: true, perPage: 1 });
+          if (!latest) throw new Error(`В GitOps не найдена история деплоев для ${service.name}.`);
+          gitOpsHistory = { project: s.gitopsProject, path, ref: latest.id };
+        }
+        const discovered = await readGitOpsService(gitlab, s.gitopsProject, path, gitOpsHistory?.ref);
+        const updated = { ...service, imageTags: discovered.imageTags };
+        store.upsertService(updated);
+        services = [updated];
+      } else {
+        const discovered = await discoverServices(gitlab, s.gitopsProject);
+        store.reconcileServices(discovered.map((service) => ({ ...service, sourceRepo: null })));
+        services = store.listServices().filter((svc) => !section || svc.section === section);
+      }
 
-      const services = store.listServices().filter((svc) => !section || svc.section === section);
       const failures: string[] = [];
       function recordFailure(serviceKey: string, operation: string, err: unknown) {
         const message = err instanceof Error ? err.message : String(err);
@@ -144,14 +156,15 @@ export function createPlugin(factories?: Partial<ClientFactories>) {
           await syncService(gitlab, jira, store, {
             service: svc,
             sourceRepo: svc.sourceRepo,
-            periodDays,
+            periodDays: s.periodDays,
             keyPattern,
+            gitOpsHistory,
           });
         } catch (err) {
           recordFailure(svc.key, "sync", err);
         }
         try {
-          await enrichIncompleteTasks(jira, store, svc.key);
+          if (!gitOpsHistory) await enrichIncompleteTasks(jira, store, svc.key);
         } catch (err) {
           recordFailure(svc.key, "enrich", err);
         } finally {
@@ -163,13 +176,19 @@ export function createPlugin(factories?: Partial<ClientFactories>) {
         throw new Error(`Не удалось обновить сервисы: ${failures.join("; ")}`);
       }
 
-      await bb.storage.kv.set(LAST_SYNC_KEY, new Date().toISOString());
+      if (serviceKey === undefined) {
+        await bb.storage.kv.set(LAST_SYNC_KEY, new Date().toISOString());
+      }
       return { ok: true };
     }
 
     bb.rpc.register(rpcContract, {
-      async refresh({ section }) {
-        return mutate(() => refresh(section));
+      async refresh(scope) {
+        return mutate(() => refresh(scope));
+      },
+      async clearTasks({ serviceKey }) {
+        await mutate(() => store.clearTasks(serviceKey));
+        return { ok: true };
       },
       async list({ section, since }) {
         const s = await currentSettings();

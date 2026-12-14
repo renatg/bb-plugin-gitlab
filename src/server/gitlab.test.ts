@@ -33,6 +33,22 @@ describe("createGitLabClient", () => {
     expect(commits[0].id).toBe("aaa");
   });
 
+  test("listCommits запрашивает историю файла по первой родительской ветке", async () => {
+    let url = "";
+    const fetch: typeof globalThis.fetch = async (input) => {
+      url = String(input);
+      return jsonResponse([]);
+    };
+    const client = createGitLabClient({ apiUrl: API, token: "tok", fetch });
+    const path = "external-services/services/demo/values.yaml.gotmpl";
+    await client.listCommits("group/gitops", { path, firstParent: true, perPage: 1 });
+    const params = new URL(url).searchParams;
+    expect(params.get("path")).toBe(path);
+    expect(params.get("first_parent")).toBe("true");
+    expect(params.get("per_page")).toBe("1");
+    expect(params.has("ref_name")).toBe(false);
+  });
+
   test("getRepositoryTree пагинирует, пока страница полная", async () => {
     const urls: string[] = [];
     const fetch: typeof globalThis.fetch = async (input) => {

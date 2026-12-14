@@ -14,7 +14,7 @@ export interface DiscoveredService {
 
 const SECTIONS = ["external-services", "dedicated-services"] as const;
 const MERGE_REQUEST_REFERENCE = /^See merge request (?:[^\s!]+)?!(\d+)[^\S\n]*$/m;
-const TASK_SCAN_VERSION = 1;
+const TASK_SCAN_VERSION = 2;
 
 /** Каталог сервиса деплой-проекта, где section — первый сегмент пути ключа. */
 function serviceKeyOf(valuesPath: string): { section: string; key: string; name: string } {
@@ -37,12 +37,19 @@ export async function discoverServices(
 
   const out: DiscoveredService[] = [];
   for (const path of valuesPaths) {
-    const { section, key, name } = serviceKeyOf(path);
-    const raw = await gitlab.getRawFile(gitopsProject, path);
-    const imageTags = parseImages(raw).map((i) => i.tag);
-    out.push({ section, key, name, imageTags });
+    out.push(await readGitOpsService(gitlab, gitopsProject, path));
   }
   return out;
+}
+
+export async function readGitOpsService(
+  gitlab: GitLabClient,
+  gitopsProject: string,
+  valuesPath: string,
+  ref?: string,
+): Promise<DiscoveredService> {
+  const raw = await gitlab.getRawFile(gitopsProject, valuesPath, ref);
+  return { ...serviceKeyOf(valuesPath), imageTags: parseImages(raw).map((image) => image.tag) };
 }
 
 export type ResolvedCommit =
@@ -123,13 +130,60 @@ export interface SyncOpts {
   periodDays: number;
   keyPattern: RegExp;
   now?: Date;
+  gitOpsHistory?: { project: string; path: string; ref: string };
+}
+
+async function resolveImage(
+  gitlab: GitLabClient,
+  sourceRepo: string,
+  imageTags: string[],
+): Promise<{ tag: string; sha: string } | null> {
+  for (const tag of imageTags) {
+    const resolved = await resolveDeployedCommit(gitlab, sourceRepo, tag);
+    if (resolved && (resolved.kind === "sha" || resolved.kind === "semver")) {
+      return { tag, sha: resolved.sha };
+    }
+  }
+  return null;
+}
+
+async function previousDeploySha(
+  gitlab: GitLabClient,
+  history: NonNullable<SyncOpts["gitOpsHistory"]>,
+  sourceRepo: string,
+  currentTag: string,
+  currentTags: string[],
+): Promise<string | null> {
+  const perPage = 50;
+  for (let page = 1; ; page += 1) {
+    const commits = await gitlab.listCommits(history.project, {
+      refName: history.ref, path: history.path, firstParent: true, perPage, page,
+    });
+    for (const commit of commits) {
+      if (commit.id === history.ref) continue;
+      let snapshot: DiscoveredService;
+      try {
+        snapshot = await readGitOpsService(gitlab, history.project, history.path, commit.id);
+      } catch (error) {
+        if (error instanceof GitLabHttpError && error.status === 404) return null;
+        throw error;
+      }
+      if (snapshot.imageTags.length === currentTags.length &&
+          snapshot.imageTags.every((tag, index) => tag === currentTags[index])) continue;
+
+      const previous = await resolveImage(gitlab, sourceRepo, snapshot.imageTags);
+      if (!previous) return null;
+      if (previous.tag !== currentTag) return previous.sha;
+    }
+    if (commits.length < perPage) return null;
+  }
 }
 
 async function listCommitsSince(
   gitlab: GitLabClient,
   sourceRepo: string,
   refName: string,
-  since: string,
+  since?: string,
 ): Promise<Commit[]> {
   const perPage = 100;
   const commits: Commit[] = [];
@@ -149,28 +203,32 @@ export async function syncService(
   const now = opts.now ?? new Date();
   const since = new Date(now.getTime() - opts.periodDays * 24 * 60 * 60 * 1000);
 
-  // 1. Резолвим задеплоенный коммит по первому resolveable-тэгу.
-  let resolved: { kind: string; sha: string } | null = null;
-  for (const tag of opts.service.imageTags) {
-    const r = await resolveDeployedCommit(gitlab, opts.sourceRepo, tag);
-    if (r && r.kind === "sha") resolved = { kind: "sha", sha: r.sha };
-    else if (r && r.kind === "semver") resolved = { kind: "semver", sha: r.sha };
-    if (resolved) break;
+  const resolved = await resolveImage(gitlab, opts.sourceRepo, opts.service.imageTags);
+  if (!resolved) {
+    if (opts.gitOpsHistory) throw new Error("Не удалось определить коммит текущего деплоя.");
+    return { added: 0 };
   }
-  if (!resolved) return { added: 0 };
 
-  const cursor = store.getSyncCursor(opts.service.key);
-  // Курсоры старой версии требуют одного повторного прохода за настроенный период.
-  const previousSha = cursor?.scanVersion === TASK_SCAN_VERSION ? cursor.commitSha : null;
+  let previousSha: string | null;
+  if (opts.gitOpsHistory) {
+    previousSha = await previousDeploySha(
+      gitlab, opts.gitOpsHistory, opts.sourceRepo, resolved.tag, opts.service.imageTags,
+    );
+    if (!previousSha) throw new Error("В GitOps не найден тег предыдущего деплоя для сравнения.");
+  } else {
+    const cursor = store.getSyncCursor(opts.service.key);
+    // Курсоры старой версии требуют одного повторного прохода за настроенный период.
+    previousSha = cursor?.scanVersion === TASK_SCAN_VERSION ? cursor.commitSha : null;
+  }
   if (previousSha === resolved.sha) return { added: 0 };
 
   const ref = previousSha ? `${previousSha}..${resolved.sha}` : resolved.sha;
   let commits: Commit[];
   try {
-    commits = await listCommitsSince(gitlab, opts.sourceRepo, ref, since.toISOString());
+    commits = await listCommitsSince(gitlab, opts.sourceRepo, ref, opts.gitOpsHistory ? undefined : since.toISOString());
   } catch (error) {
     // Предыдущий SHA может стать недоступен после переписывания истории.
-    if (!previousSha || !(error instanceof GitLabHttpError) || ![400, 404].includes(error.status)) {
+    if (opts.gitOpsHistory || !previousSha || !(error instanceof GitLabHttpError) || ![400, 404].includes(error.status)) {
       throw error;
     }
     commits = await listCommitsSince(gitlab, opts.sourceRepo, resolved.sha, since.toISOString());
@@ -195,11 +253,13 @@ export async function syncService(
     });
   }
   store.upsertTasks(tasks);
-  store.setSyncCursor(opts.service.key, {
-    commitSha: resolved.sha,
-    syncedAt: now.toISOString(),
-    scanVersion: TASK_SCAN_VERSION,
-  });
+  if (!opts.gitOpsHistory) {
+    store.setSyncCursor(opts.service.key, {
+      commitSha: resolved.sha,
+      syncedAt: now.toISOString(),
+      scanVersion: TASK_SCAN_VERSION,
+    });
+  }
 
   return { added: tasks.length };
 }

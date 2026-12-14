@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
@@ -6,6 +6,9 @@ import type { RpcContract } from "@/src/server/rpcContract";
 import type { ServiceWithTasksDto } from "@/src/server/rpcContract";
 
 type Sections = { section: string; services: ServiceWithTasksDto[] }[];
+type ServiceAction =
+  | { kind: "refresh"; serviceKey?: string }
+  | { kind: "clearTasks"; serviceKey: string };
 
 export const SINCE_KEY = "bb-plugin-gitlab.since";
 
@@ -31,35 +34,76 @@ function loadSince(): string {
   }
 }
 
-function ServicePanel({ service }: { service: ServiceWithTasksDto }) {
+interface ServicePanelProps {
+  service: ServiceWithTasksDto;
+  refreshing: boolean;
+  clearing: boolean;
+  actionsDisabled: boolean;
+  actionError?: string;
+  onRefresh: () => void;
+  onClear: () => void;
+}
+
+function ServicePanel({
+  service, refreshing, clearing, actionsDisabled, actionError, onRefresh, onClear,
+}: ServicePanelProps) {
   const [expanded, setExpanded] = useState(false);
   const panelId = useId();
 
   return (
     <div>
-      <button
-        type="button"
-        aria-expanded={expanded}
-        aria-controls={panelId}
-        onClick={() => setExpanded((open) => !open)}
-        className="flex w-full items-center gap-3 px-4 py-2.5 text-left hover:bg-secondary/50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
-      >
-        <span
-          aria-hidden="true"
-          className={`size-1.5 shrink-0 border-r border-t border-current text-muted-foreground ${expanded ? "rotate-[135deg]" : "rotate-45"}`}
-        />
-        <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-1">
-          <span className="min-w-0 break-words text-sm font-medium">{service.name}</span>
-          {service.imageTags.map((tag) => (
-            <code key={tag} className="min-w-0 break-all rounded bg-secondary px-1.5 py-0.5 font-mono text-xs">
-              {tag}
-            </code>
-          ))}
-        </span>
-        <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
-          Задач: {service.tasks.length}
-        </span>
-      </button>
+      <div className="flex items-center">
+        <button
+          type="button"
+          aria-expanded={expanded}
+          aria-controls={panelId}
+          onClick={() => setExpanded((open) => !open)}
+          className="flex min-w-0 flex-1 items-center gap-3 py-2.5 pl-4 pr-2 text-left hover:bg-secondary/50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+        >
+          <span
+            aria-hidden="true"
+            className={`size-1.5 shrink-0 border-r border-t border-current text-muted-foreground ${expanded ? "rotate-[135deg]" : "rotate-45"}`}
+          />
+          <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-1">
+            <span className="min-w-0 break-words text-sm font-medium">{service.name}</span>
+            {service.imageTags.map((tag) => (
+              <code key={tag} className="min-w-0 break-all rounded bg-secondary px-1.5 py-0.5 font-mono text-xs">
+                {tag}
+              </code>
+            ))}
+          </span>
+          <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+            Задач: {service.tasks.length}
+          </span>
+        </button>
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          className="w-8 shrink-0 px-0"
+          aria-label={`Обновить ${service.name}`}
+          aria-busy={refreshing}
+          disabled={actionsDisabled}
+          onClick={onRefresh}
+        >
+          <Icon name="RefreshCw" className={refreshing ? "motion-safe:animate-spin" : undefined} />
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          className="mr-2 shrink-0 px-2"
+          aria-label={`Очистить задачи ${service.name}`}
+          aria-busy={clearing}
+          disabled={actionsDisabled}
+          onClick={onClear}
+        >
+          Очистить
+        </Button>
+      </div>
+      {actionError && (
+        <p role="alert" className="px-4 pb-2 text-xs text-destructive">{actionError}</p>
+      )}
       <div id={panelId} hidden={!expanded}>
         {expanded && (
           service.sourceRepo === null ? (
@@ -112,10 +156,11 @@ export function ServicesView() {
   const rpc = useRpc<RpcContract>();
   const [sections, setSections] = useState<Sections | null>(null);
   const [listError, setListError] = useState<string | null>(null);
-  const [refreshError, setRefreshError] = useState<string | null>(null);
-  const [refreshing, setRefreshing] = useState(false);
+  const [actionErrors, setActionErrors] = useState<Record<string, string>>({});
+  const [pendingAction, setPendingAction] = useState<ServiceAction | null>(null);
   const [lastSyncAt, setLastSyncAt] = useState<string | null>(null);
   const [since, setSince] = useState(loadSince);
+  const sinceInput = useRef<HTMLInputElement>(null);
   const [listVersion, setListVersion] = useState(0);
 
   const refetch = useCallback(() => setListVersion((version) => version + 1), []);
@@ -139,16 +184,22 @@ export function ServicesView() {
     };
   }, [rpc, since, listVersion]);
 
-  const refresh = useCallback(async () => {
-    setRefreshing(true);
-    setRefreshError(null);
+  const runAction = useCallback(async (action: ServiceAction) => {
+    const errorKey = action.serviceKey ?? "";
+    setPendingAction(action);
+    setActionErrors((errors) => ({ ...errors, [errorKey]: "" }));
     try {
-      await rpc.call("refresh", {});
+      if (action.kind === "clearTasks") {
+        await rpc.call("clearTasks", { serviceKey: action.serviceKey });
+      } else {
+        await rpc.call("refresh", action.serviceKey ? { serviceKey: action.serviceKey } : {});
+      }
     } catch (cause) {
-      setRefreshError(cause instanceof Error ? cause.message : String(cause));
+      const message = cause instanceof Error ? cause.message : String(cause);
+      setActionErrors((errors) => ({ ...errors, [errorKey]: message }));
     } finally {
       refetch();
-      setRefreshing(false);
+      setPendingAction(null);
     }
   }, [rpc, refetch]);
 
@@ -157,35 +208,56 @@ export function ServicesView() {
   const onChangeSince = (value: string) => {
     setSince(value);
     try {
-      localStorage.setItem(SINCE_KEY, value);
+      if (value) {
+        localStorage.setItem(SINCE_KEY, value);
+      } else {
+        localStorage.removeItem(SINCE_KEY);
+      }
     } catch {
       // нет постоянного хранилища — просто игнорируем.
     }
   };
 
   const total = sections?.reduce((n, s) => n + s.services.length, 0) ?? 0;
+  const refreshingAll = pendingAction?.kind === "refresh" && pendingAction.serviceKey === undefined;
 
   return (
     <div className="mt-4">
-      <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center gap-3">
         <Button
-          onClick={() => void refresh()}
-          disabled={refreshing}
-          aria-busy={refreshing}
+          onClick={() => void runAction({ kind: "refresh" })}
+          disabled={pendingAction !== null}
+          aria-busy={refreshingAll}
         >
-          <Icon name="RefreshCw" className={`size-4 ${refreshing ? "animate-spin" : ""}`} />
+          <Icon name="RefreshCw" className={`size-4 ${refreshingAll ? "motion-safe:animate-spin" : ""}`} />
           Обновить
         </Button>
-        <label className="flex items-center gap-2 text-sm text-muted-foreground">
-          с
-          <input
-            type="date"
-            value={since}
-            onChange={(e) => onChangeSince(e.target.value)}
-            aria-label="Дата начала"
-            className="rounded-md border border-input bg-transparent px-2 py-1 text-sm"
-          />
-        </label>
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="flex items-center gap-2 text-sm text-muted-foreground">
+            {since ? "С" : "За весь период"}
+            <input
+              ref={sinceInput}
+              type="date"
+              value={since}
+              onChange={(e) => onChangeSince(e.target.value)}
+              aria-label="Дата начала"
+              className="rounded-md border border-input bg-transparent px-2 py-1 text-sm"
+            />
+          </label>
+          {since && (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                onChangeSince("");
+                sinceInput.current?.focus();
+              }}
+            >
+              Сбросить дату
+            </Button>
+          )}
+        </div>
         {total > 0 ? (
           <span className="text-xs text-muted-foreground">{total} сервисов</span>
         ) : null}
@@ -196,9 +268,9 @@ export function ServicesView() {
         ) : null}
       </div>
 
-      {refreshError ? (
+      {actionErrors[""] ? (
         <p role="alert" className="mt-3 text-sm text-destructive">
-          {refreshError}
+          {actionErrors[""]}
         </p>
       ) : null}
       {listError ? (
@@ -221,7 +293,16 @@ export function ServicesView() {
             <h2 className="text-sm font-semibold text-muted-foreground">{section.section}</h2>
             <div className="mt-2 divide-y divide-border overflow-hidden rounded-lg border border-border bg-card">
               {section.services.map((service) => (
-                <ServicePanel key={service.key} service={service} />
+                <ServicePanel
+                  key={service.key}
+                  service={service}
+                  refreshing={pendingAction?.kind === "refresh" && pendingAction.serviceKey === service.key}
+                  clearing={pendingAction?.kind === "clearTasks" && pendingAction.serviceKey === service.key}
+                  actionsDisabled={pendingAction !== null}
+                  actionError={actionErrors[service.key]}
+                  onRefresh={() => void runAction({ kind: "refresh", serviceKey: service.key })}
+                  onClear={() => void runAction({ kind: "clearTasks", serviceKey: service.key })}
+                />
               ))}
             </div>
           </section>

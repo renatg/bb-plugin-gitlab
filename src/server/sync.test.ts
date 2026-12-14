@@ -182,7 +182,7 @@ describe("collectTasksFromCommits", () => {
 });
 
 describe("syncService", () => {
-  function makeStore(cursorSha: string | null, scanVersion = 1) {
+  function makeStore(cursorSha: string | null, scanVersion = 2) {
     const mem = new Map<string, unknown>();
     const tasks: unknown[] = [];
     const store = {
@@ -294,8 +294,8 @@ describe("syncService", () => {
   });
 
   test.each([
-    { cursorSha: FULL_A, scanVersion: 0, expectedRefs: [FULL_A] },
-    { cursorSha: FULL_B, scanVersion: 1, expectedRefs: [`${FULL_B}..${FULL_A}`, FULL_A] },
+    { cursorSha: FULL_A, scanVersion: 1, expectedRefs: [FULL_A] },
+    { cursorSha: FULL_B, scanVersion: 2, expectedRefs: [`${FULL_B}..${FULL_A}`, FULL_A] },
   ])("перечитывает период при старой версии поиска или недоступном диапазоне ($scanVersion)", async ({
     cursorSha,
     scanVersion,
@@ -320,7 +320,7 @@ describe("syncService", () => {
     });
 
     expect(refs).toEqual(expectedRefs);
-    expect(mem.get("cursor:k1")).toMatchObject({ commitSha: FULL_A, scanVersion: 1 });
+    expect(mem.get("cursor:k1")).toMatchObject({ commitSha: FULL_A, scanVersion: 2 });
   });
 
   test("getIssue 404 → задача пишется с пустыми title/status/датами", async () => {
@@ -345,6 +345,30 @@ describe("syncService", () => {
     expect(t.status).toBe("");
     expect(t.createdAt).toBe("");
     expect(t.updatedAt).toBe("");
+  });
+
+  test("локальное обновление без предыдущего деплоя не сканирует историю исходника", async () => {
+    const { store, tasks, mem } = makeStore(null);
+    const listCommits = vi.fn(async () => [commit({ id: "values-tip" })]);
+    const gitlab = {
+      getCommit: async () => commitBySha["687b98c9"],
+      listCommits,
+    } as unknown as GitLabClient;
+
+    await expect(syncService(gitlab, { getIssue: async () => null }, store, {
+      service: { key: "k1", section: "s", name: "n", imageTags: ["687b98c9"], sourceRepo: "repo" },
+      sourceRepo: "repo",
+      periodDays: 90,
+      keyPattern: /IND2-\d+/g,
+      gitOpsHistory: { project: "gitops", path: "values.yaml.gotmpl", ref: "values-tip" },
+    })).rejects.toThrow("не найден тег предыдущего деплоя");
+    expect(listCommits).toHaveBeenCalledExactlyOnceWith("gitops", expect.objectContaining({
+      path: "values.yaml.gotmpl",
+      refName: "values-tip",
+      firstParent: true,
+    }));
+    expect(tasks).toEqual([]);
+    expect(mem.get("cursor:k1")).toBeUndefined();
   });
 
   test("enrichIncompleteTasks дополняет задачи без заголовка или дат", async () => {
