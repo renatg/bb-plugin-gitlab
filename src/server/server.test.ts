@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
+import { createFakePluginHost, makeHostResponse } from "@get-bb/plugin-sdk/testing";
 import { createPlugin } from "../../server";
 import type { GitLabClient } from "./gitlab";
 import type { JiraClient } from "./jira";
@@ -95,6 +95,111 @@ describe("server factory", () => {
     const h = await host(stubGitlab());
     const res = await h.behavior.callRpc("listServices", null);
     const json = JSON.stringify(res);
+    expect(json).not.toContain("tok");
+    expect(json).not.toContain("jtok");
+  });
+});
+
+describe("host selection", () => {
+  async function hostWithDefaultClients(opts: {
+    hostList?: ReturnType<typeof makeHostResponse>[];
+    callHostRpc?: (call: { method: string; input: unknown; hostId: string }) => unknown;
+    factories?: Parameters<typeof createPlugin>[0];
+  } = {}) {
+    const fake = createFakePluginHost({
+      pluginId: "gitlab",
+      settings: SETTINGS,
+      experimental_callHostRpc: opts.callHostRpc,
+    });
+    const { bb, harness } = fake;
+    harness.sdk.stub("hosts.list", async () => opts.hostList ?? []);
+    const plugin = createPlugin(opts.factories);
+    await plugin(bb);
+    return harness;
+  }
+
+  test("hosts возвращает список машин и пустой выбор по умолчанию", async () => {
+    const h = await hostWithDefaultClients({
+      hostList: [
+        makeHostResponse({ id: "h1", name: "machine" }),
+        makeHostResponse({ id: "h2", name: "off", status: "disconnected" }),
+      ],
+    });
+    const res = (await h.behavior.callRpc("hosts", null)) as {
+      hosts: { id: string; name: string; connected: boolean }[];
+      hostId: string;
+    };
+    expect(res).toEqual({
+      hosts: [
+        { id: "h1", name: "machine", connected: true },
+        { id: "h2", name: "off", connected: false },
+      ],
+      hostId: "",
+    });
+  });
+
+  test("setHost сохраняет выбор, setHost('') сбрасывает на сервер", async () => {
+    const h = await hostWithDefaultClients({
+      hostList: [makeHostResponse({ id: "h1", name: "machine" })],
+    });
+    await h.behavior.callRpc("setHost", { hostId: "h1" });
+    expect(((await h.behavior.callRpc("hosts", null)) as { hostId: string }).hostId).toBe("h1");
+    await h.behavior.callRpc("setHost", { hostId: "" });
+    expect(((await h.behavior.callRpc("hosts", null)) as { hostId: string }).hostId).toBe("");
+  });
+
+  test("выбранная машина → buildClients передаёт remoteFetch, который ходит через httpGet", async () => {
+    const calls: { method: string; input: unknown; hostId: string }[] = [];
+    let capturedFetch: typeof fetch | undefined;
+    const h = await hostWithDefaultClients({
+      hostList: [makeHostResponse({ id: "h1", name: "machine" })],
+      callHostRpc: (call) => {
+        calls.push(call);
+        return { status: 200, body: JSON.stringify({ ok: true }) };
+      },
+      factories: {
+        createGitLab: (opts) => {
+          capturedFetch = opts.fetch;
+          return stubGitlab();
+        },
+      },
+    });
+    await h.behavior.callRpc("setHost", { hostId: "h1" });
+    await h.behavior.callRpc("searchRepos", { query: "doc" });
+
+    expect(capturedFetch).toBeDefined();
+    const res = await capturedFetch!("https://gl/api/v4/x", {
+      headers: { "PRIVATE-TOKEN": "tok" },
+    });
+    expect(res.ok).toBe(true);
+    expect(calls).toHaveLength(1);
+    const direct = calls[0];
+    expect(direct).toMatchObject({ method: "httpGet", hostId: "h1" });
+    expect((direct.input as { headers: Record<string, string> }).headers).toMatchObject({
+      "PRIVATE-TOKEN": "tok",
+    });
+  });
+
+  test("без выбора машины fetch не передаётся (нативный запрос)", async () => {
+    let capturedFetch: typeof fetch | undefined;
+    const h = await hostWithDefaultClients({
+      hostList: [makeHostResponse({ id: "h1", name: "machine" })],
+      factories: {
+        createGitLab: (opts) => {
+          capturedFetch = opts.fetch;
+          return stubGitlab();
+        },
+      },
+    });
+    await h.behavior.callRpc("searchRepos", { query: "doc" });
+    expect(capturedFetch).toBeUndefined();
+  });
+
+  test("секреты не выходят в hosts", async () => {
+    const h = await hostWithDefaultClients({
+      hostList: [makeHostResponse({ id: "h1", name: "machine" })],
+    });
+    const json = JSON.stringify(await h.behavior.callRpc("hosts", null));
     expect(json).not.toContain("tok");
     expect(json).not.toContain("jtok");
   });

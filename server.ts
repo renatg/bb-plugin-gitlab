@@ -1,15 +1,28 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { createGitLabClient, type GitLabClient } from "./src/server/gitlab";
 import { createJiraClient, type JiraClient } from "./src/server/jira";
+import { hostContract } from "./src/server/hostContract";
+import { makeRemoteFetch } from "./src/server/remoteFetch";
 import { rpcContract } from "./src/server/rpcContract";
 import { discoverServices, syncService } from "./src/server/sync";
 import { createStore, migrate, type Store } from "./src/server/store";
 import type { StoredService } from "./src/server/types";
 
 export interface ClientFactories {
-  createGitLab: (opts: { apiUrl: string; token: string }) => GitLabClient;
-  createJira: (opts: { baseUrl: string; token: string }) => JiraClient;
+  createGitLab: (opts: {
+    apiUrl: string;
+    token: string;
+    fetch?: typeof fetch;
+  }) => GitLabClient;
+  createJira: (opts: {
+    baseUrl: string;
+    token: string;
+    fetch?: typeof fetch;
+  }) => JiraClient;
 }
+
+const HOST_KEY = "host";
+const HOST_CALL_TIMEOUT_MS = 60000;
 
 interface Settings {
   gitlabApiUrl: string;
@@ -44,6 +57,10 @@ export function createPlugin(factories?: Partial<ClientFactories>) {
     migrate(db);
     const store = createStore(db);
 
+    const hostClient = bb.hosts.experimental_client({ contract: hostContract });
+    const storedHost = await bb.storage.kv.get<string>(HOST_KEY);
+    let selectedHost = typeof storedHost === "string" ? storedHost : "";
+
     async function currentSettings(): Promise<Settings> {
       // settings.get() — load-safe; в handlers читаем заново для свежести.
       return (await settings.get()) as unknown as Settings;
@@ -51,8 +68,20 @@ export function createPlugin(factories?: Partial<ClientFactories>) {
 
     async function buildClients() {
       const s = await currentSettings();
-      const gitlab = createGitLab({ apiUrl: s.gitlabApiUrl, token: s.gitlabToken ?? "" });
-      const jira = createJira({ baseUrl: s.jiraBaseUrl, token: s.jiraToken ?? "" });
+      const fetchImpl =
+        selectedHost === ""
+          ? undefined
+          : makeRemoteFetch(hostClient, selectedHost, HOST_CALL_TIMEOUT_MS);
+      const gitlab = createGitLab({
+        apiUrl: s.gitlabApiUrl,
+        token: s.gitlabToken ?? "",
+        ...(fetchImpl ? { fetch: fetchImpl } : {}),
+      });
+      const jira = createJira({
+        baseUrl: s.jiraBaseUrl,
+        token: s.jiraToken ?? "",
+        ...(fetchImpl ? { fetch: fetchImpl } : {}),
+      });
       return { gitlab, jira, keyPattern: new RegExp(s.jiraKeyPattern, "g"), periodDays: s.periodDays };
     }
 
@@ -137,6 +166,20 @@ export function createPlugin(factories?: Partial<ClientFactories>) {
         const { gitlab } = await buildClients();
         const projects = await gitlab.searchProjects(query, { perPage: 20 });
         return { projects };
+      },
+      async hosts() {
+        const list = await bb.sdk.hosts.list();
+        return {
+          hosts: list
+            .filter((h) => h.lifecycle.phase === "active")
+            .map((h) => ({ id: h.id, name: h.name, connected: h.status === "connected" })),
+          hostId: selectedHost,
+        };
+      },
+      async setHost({ hostId }) {
+        selectedHost = hostId;
+        await bb.storage.kv.set(HOST_KEY, hostId);
+        return { hostId };
       },
     });
 

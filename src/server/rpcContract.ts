@@ -65,6 +65,19 @@ export const rpcContract = defineRpcContract({
     input: z.object({ query: z.string() }).strict(),
     output: z.object({ projects: z.array(projectSummarySchema) }),
   },
+  hosts: {
+    input: z.null(),
+    output: z.object({
+      hosts: z.array(
+        z.object({ id: z.string(), name: z.string(), connected: z.boolean() }),
+      ),
+      hostId: z.string(),
+    }),
+  },
+  setHost: {
+    input: z.object({ hostId: z.string() }).strict(),
+    output: z.object({ hostId: z.string() }),
+  },
 });
 
 export type RpcContract = typeof rpcContract;
