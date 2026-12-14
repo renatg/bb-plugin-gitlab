@@ -9,7 +9,8 @@ export function migrate(db: Database.Database): void {
       name TEXT NOT NULL,
       image_tags TEXT NOT NULL,
       source_repo TEXT,
-      active INTEGER NOT NULL DEFAULT 1
+      active INTEGER NOT NULL DEFAULT 1,
+      last_refreshed_at TEXT
     );
     CREATE TABLE IF NOT EXISTS published_tasks (
       service_key TEXT NOT NULL,
@@ -44,6 +45,9 @@ export function migrate(db: Database.Database): void {
   if (!hasColumn(db, "services", "active")) {
     db.exec(`ALTER TABLE services ADD COLUMN active INTEGER NOT NULL DEFAULT 1`);
   }
+  if (!hasColumn(db, "services", "last_refreshed_at")) {
+    db.exec(`ALTER TABLE services ADD COLUMN last_refreshed_at TEXT`);
+  }
   if (!hasColumn(db, "sync_cursor", "scan_version")) {
     db.exec(`ALTER TABLE sync_cursor ADD COLUMN scan_version INTEGER NOT NULL DEFAULT 0`);
   }
@@ -58,6 +62,8 @@ export interface Store {
   reconcileServices(services: StoredService[]): void;
   upsertService(service: StoredService): void;
   listServices(): StoredService[];
+  listServicesWithRefreshTime(): (StoredService & { lastRefreshedAt: string | null })[];
+  setServiceRefreshedAt(serviceKey: string, lastRefreshedAt: string): void;
   setMapping(serviceKey: string, sourceRepo: string): void;
   clearMapping(serviceKey: string): void;
   upsertTasks(tasks: PublishedTask[]): void;
@@ -73,6 +79,7 @@ interface ServiceRow {
   name: string;
   image_tags: string;
   source_repo: string | null;
+  last_refreshed_at: string | null;
 }
 
 interface TaskRow {
@@ -100,8 +107,10 @@ export function createStore(db: Database.Database): Store {
   const deactivateServicesStmt = db.prepare(`UPDATE services SET active = 0 WHERE active = 1`);
 
   const listServicesStmt = db.prepare(
-    `SELECT key, section, name, image_tags, source_repo FROM services WHERE active = 1 ORDER BY section, name`,
+    `SELECT key, section, name, image_tags, source_repo, last_refreshed_at
+     FROM services WHERE active = 1 ORDER BY section, name`,
   );
+  const setLastRefreshedStmt = db.prepare(`UPDATE services SET last_refreshed_at = ? WHERE key = ?`);
 
   const setMappingStmt = db.prepare(
     `UPDATE services SET source_repo = @source_repo WHERE key = @key AND source_repo IS NOT @source_repo`,
@@ -191,6 +200,17 @@ export function createStore(db: Database.Database): Store {
 
     listServices() {
       return (listServicesStmt.all() as ServiceRow[]).map(toService);
+    },
+
+    listServicesWithRefreshTime() {
+      return (listServicesStmt.all() as ServiceRow[]).map((row) => ({
+        ...toService(row),
+        lastRefreshedAt: row.last_refreshed_at,
+      }));
+    },
+
+    setServiceRefreshedAt(serviceKey, lastRefreshedAt) {
+      setLastRefreshedStmt.run(lastRefreshedAt, serviceKey);
     },
 
     setMapping(serviceKey, sourceRepo) {

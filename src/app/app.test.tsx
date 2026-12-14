@@ -44,6 +44,7 @@ const listResult = {
           name: "docgenerator",
           imageTags: ["687b98c9"],
           sourceRepo: "india-2.0/ext/docgenerator",
+          lastRefreshedAt: null,
           tasks: [
             {
               serviceKey: "external-services/services/docgenerator",
@@ -65,6 +66,7 @@ const listResult = {
           name: "nomap",
           imageTags: ["latest"],
           sourceRepo: null,
+          lastRefreshedAt: null,
           tasks: [],
         },
       ],
@@ -152,10 +154,20 @@ describe("DeployPanel", () => {
   });
 
   test("кнопка возле сервиса обновляет только его и сохраняет состояние карточки", async () => {
+    let updated = false;
+    const refreshedAt = new Date(2026, 11, 14, 10, 5).toISOString();
     let finishRefresh!: (value: { ok: boolean }) => void;
     const pending = new Promise<{ ok: boolean }>((resolve) => { finishRefresh = resolve; });
     const refresh = vi.fn(() => pending);
-    const list = vi.fn(() => listResult);
+    const list = vi.fn(() => updated ? {
+      ...listResult,
+      sections: listResult.sections.map((section) => ({
+        ...section,
+        services: section.services.map((service) => (
+          service.name === "docgenerator" ? { ...service, lastRefreshedAt: refreshedAt } : service
+        )),
+      })),
+    } : listResult);
     const slot = await render({ refresh, list });
     const toggle = await slot.findByRole("button", { name: /^docgenerator/ });
     const button = slot.getByRole("button", { name: "Обновить docgenerator" });
@@ -168,9 +180,12 @@ describe("DeployPanel", () => {
     expect(other.getAttribute("aria-busy")).toBe("false");
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
 
+    updated = true;
     await act(async () => finishRefresh({ ok: true }));
     expect(button.hasAttribute("disabled")).toBe(false);
     expect(list).toHaveBeenCalledTimes(2);
+    expect(within(toggle).getByText("14.12.2026 10:05").getAttribute("datetime")).toBe(refreshedAt);
+    expect(within(slot.getByRole("button", { name: /^nomap/ })).getByText("Дата обновления неизвестна")).toBeTruthy();
   });
 
   test("очищает задачи выбранного сервиса и перечитывает список", async () => {
@@ -193,7 +208,20 @@ describe("DeployPanel", () => {
     });
     fireEvent.click(await slot.findByRole("button", { name: /^docgenerator/ }));
     await slot.findByRole("link", { name: "IND2-1" });
-    fireEvent.click(slot.getByRole("button", { name: "Очистить задачи docgenerator" }));
+    const clearButton = slot.getByRole("button", { name: "Очистить задачи docgenerator" });
+    fireEvent.click(clearButton);
+    const dialogName = "Очистить задачи сервиса?";
+    const dialog = within(await slot.findByRole("dialog", { name: dialogName }));
+    expect(dialog.getByText(/docgenerator/)).toBeTruthy();
+    expect(clearTasks).not.toHaveBeenCalled();
+    fireEvent.click(dialog.getByRole("button", { name: "Отмена" }));
+    await waitFor(() => expect(slot.queryByRole("dialog", { name: dialogName })).toBeNull());
+    expect(clearTasks).not.toHaveBeenCalled();
+    expect(slot.getByRole("link", { name: "IND2-1" })).toBeTruthy();
+
+    fireEvent.click(clearButton);
+    const confirmation = within(await slot.findByRole("dialog", { name: dialogName }));
+    fireEvent.click(confirmation.getByRole("button", { name: "Очистить" }));
     await slot.findByText("Задачи не найдены за период.");
     expect(clearTasks).toHaveBeenCalledExactlyOnceWith({
       serviceKey: "external-services/services/docgenerator",

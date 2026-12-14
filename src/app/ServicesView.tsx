@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger,
+} from "@/components/ui/dialog";
 import { Icon } from "@/components/ui/icon";
 import type { RpcContract } from "@/src/server/rpcContract";
 import type { ServiceWithTasksDto } from "@/src/server/rpcContract";
@@ -71,6 +74,11 @@ function ServicePanel({
                 {tag}
               </code>
             ))}
+            <span className="basis-full text-xs text-muted-foreground">
+              {service.lastRefreshedAt ? (
+                <>Обновлён <time dateTime={service.lastRefreshedAt}>{formatDateTime(service.lastRefreshedAt)}</time></>
+              ) : "Дата обновления неизвестна"}
+            </span>
           </span>
           <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
             Задач: {service.tasks.length}
@@ -86,20 +94,49 @@ function ServicePanel({
           disabled={actionsDisabled}
           onClick={onRefresh}
         >
-          <Icon name="RefreshCw" className={refreshing ? "motion-safe:animate-spin" : undefined} />
+          {refreshing ? (
+            <span
+              aria-hidden="true"
+              className="size-4 rounded-full border-2 border-current border-r-transparent motion-safe:animate-spin"
+            />
+          ) : (
+            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+              strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" className="size-4">
+              <path d="M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4" />
+            </svg>
+          )}
         </Button>
-        <Button
-          type="button"
-          size="sm"
-          variant="ghost"
-          className="mr-2 shrink-0 px-2"
-          aria-label={`Очистить задачи ${service.name}`}
-          aria-busy={clearing}
-          disabled={actionsDisabled}
-          onClick={onClear}
-        >
-          Очистить
-        </Button>
+        <Dialog>
+          <DialogTrigger asChild>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="mr-2 shrink-0 px-2"
+              aria-label={`Очистить задачи ${service.name}`}
+              aria-busy={clearing}
+              disabled={actionsDisabled}
+            >
+              Очистить
+            </Button>
+          </DialogTrigger>
+          <DialogContent hideCloseButton className="max-w-sm">
+            <DialogHeader>
+              <DialogTitle>Очистить задачи сервиса?</DialogTitle>
+              <DialogDescription>
+                Найденные задачи сервиса «{service.name}» будут удалены из кэша. При следующем обновлении поиск запустится заново.
+              </DialogDescription>
+            </DialogHeader>
+            <DialogFooter>
+              <DialogClose asChild>
+                <Button type="button" variant="secondary">Отмена</Button>
+              </DialogClose>
+              <DialogClose asChild>
+                <Button type="button" variant="destructive" disabled={actionsDisabled} onClick={onClear}>Очистить</Button>
+              </DialogClose>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
       </div>
       {actionError && (
         <p role="alert" className="px-4 pb-2 text-xs text-destructive">{actionError}</p>

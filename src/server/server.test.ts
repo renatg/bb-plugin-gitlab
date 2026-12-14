@@ -152,6 +152,8 @@ describe("refresh and cached services", () => {
     const cursor = { commitSha: commit.id, syncedAt: previousSync, scanVersion: 2 };
     store.setSyncCursor(serviceKey, cursor);
     store.setSyncCursor(anotherServiceKey, cursor);
+    store.setServiceRefreshedAt(serviceKey, previousSync);
+    store.setServiceRefreshedAt(anotherServiceKey, previousSync);
     store.upsertTasks([{
       serviceKey: anotherServiceKey,
       jiraKey: "IND-1",
@@ -179,11 +181,13 @@ describe("refresh and cached services", () => {
     ]);
     expect(getIssue).toHaveBeenCalledExactlyOnceWith("EXS-1489");
     expect(store.getSyncCursor(serviceKey)).toEqual(cursor);
+    const refreshedAt = store.listServicesWithRefreshTime().find((service) => service.key === serviceKey)?.lastRefreshedAt;
+    expect(Date.parse(refreshedAt ?? "")).toBeGreaterThan(Date.parse(previousSync));
     expect(await harness.behavior.callRpc("list", {})).toMatchObject({
       sections: [{
         services: [
-          { key: anotherServiceKey, tasks: [{ jiraKey: "IND-1" }] },
-          { key: serviceKey, tasks: [{ jiraKey: "EXS-1489" }] },
+          { key: anotherServiceKey, lastRefreshedAt: previousSync, tasks: [{ jiraKey: "IND-1" }] },
+          { key: serviceKey, lastRefreshedAt: refreshedAt, tasks: [{ jiraKey: "EXS-1489" }] },
         ],
       }],
       lastSyncAt: previousSync,
@@ -194,6 +198,10 @@ describe("refresh and cached services", () => {
     expect(store.getSyncCursor(serviceKey)).toBeNull();
     expect(store.getSyncCursor(anotherServiceKey)).toEqual(cursor);
     expect(store.listTasks(anotherServiceKey)).toMatchObject([{ jiraKey: "IND-1" }]);
+    expect(store.listServicesWithRefreshTime()).toMatchObject([
+      { key: anotherServiceKey, lastRefreshedAt: previousSync },
+      { key: serviceKey, lastRefreshedAt: refreshedAt },
+    ]);
     expect(store.listServices()).toMatchObject([
       { key: anotherServiceKey, sourceRepo: "group/another" },
       { key: serviceKey, sourceRepo: "group/repo", imageTags: [commit.id] },

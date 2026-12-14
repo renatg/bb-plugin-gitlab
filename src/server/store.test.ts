@@ -139,6 +139,7 @@ describe("migrate добавление колонок", () => {
     expect(row.created_at).toBe("");
     expect(row.updated_at).toBe("");
     expect(createStore(raw).listServices()).toMatchObject([{ key: "k1", sourceRepo: "group/repo" }]);
+    expect(createStore(raw).listServicesWithRefreshTime()).toMatchObject([{ key: "k1", lastRefreshedAt: null }]);
     expect(createStore(raw).getSyncCursor("k1")).toMatchObject({ commitSha: "abc", scanVersion: 0 });
   });
 });

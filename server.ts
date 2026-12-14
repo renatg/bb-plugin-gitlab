@@ -150,7 +150,11 @@ export function createPlugin(factories?: Partial<ClientFactories>) {
       }
 
       for (const svc of services) {
-        if (!svc.sourceRepo) continue;
+        if (!svc.sourceRepo) {
+          store.setServiceRefreshedAt(svc.key, new Date().toISOString());
+          continue;
+        }
+        const failuresBeforeService = failures.length;
         bb.realtime.publish("progress", { serviceKey: svc.key, stage: "sync" });
         try {
           await syncService(gitlab, jira, store, {
@@ -167,9 +171,11 @@ export function createPlugin(factories?: Partial<ClientFactories>) {
           if (!gitOpsHistory) await enrichIncompleteTasks(jira, store, svc.key);
         } catch (err) {
           recordFailure(svc.key, "enrich", err);
-        } finally {
-          bb.realtime.publish("progress", { serviceKey: svc.key, stage: "done" });
         }
+        if (failures.length === failuresBeforeService) {
+          store.setServiceRefreshedAt(svc.key, new Date().toISOString());
+        }
+        bb.realtime.publish("progress", { serviceKey: svc.key, stage: "done" });
       }
 
       if (failures.length > 0) {
@@ -193,7 +199,7 @@ export function createPlugin(factories?: Partial<ClientFactories>) {
       async list({ section, since }) {
         const s = await currentSettings();
         const browse = s.jiraBaseUrl.replace(/\/+$/, "");
-        const services = store.listServices().filter((svc) => !section || svc.section === section);
+        const services = store.listServicesWithRefreshTime().filter((svc) => !section || svc.section === section);
         const bySection = new Map<string, typeof services>();
         for (const svc of services) {
           const arr = bySection.get(svc.section) ?? [];
