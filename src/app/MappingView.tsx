@@ -2,9 +2,10 @@ import { useEffect, useId, useRef, useState } from "react";
 import { useRpc } from "@get-bb/plugin-sdk/app";
 import { Button } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/tooltip";
+import type { Environment } from "@/src/environments";
 import type { ProjectSummaryDto, RpcContract, ServiceDto } from "@/src/server/rpcContract";
 
-function ServiceMapping({ service }: { service: ServiceDto }) {
+function ServiceMapping({ service, environment }: { service: ServiceDto; environment: Environment }) {
   const rpc = useRpc<RpcContract>();
   const inputId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
@@ -49,9 +50,9 @@ function ServiceMapping({ service }: { service: ServiceDto }) {
     setError(null);
     try {
       if (sourceRepo === null) {
-        await rpc.call("clearMapping", { serviceKey: service.key });
+        await rpc.call("clearMapping", { environment, serviceKey: service.key });
       } else {
-        await rpc.call("setMapping", { serviceKey: service.key, sourceRepo });
+        await rpc.call("setMapping", { environment, serviceKey: service.key, sourceRepo });
       }
       setSavedRepo(sourceRepo);
       setRepo(sourceRepo ?? "");
@@ -160,7 +161,7 @@ function ServiceMapping({ service }: { service: ServiceDto }) {
   );
 }
 
-export function MappingView() {
+export function MappingView({ environment }: { environment: Environment }) {
   const rpc = useRpc<RpcContract>();
   const [services, setServices] = useState<ServiceDto[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -168,7 +169,7 @@ export function MappingView() {
   useEffect(() => {
     let active = true;
     rpc
-      .call("listServices")
+      .call("listServices", { environment })
       .then((res) => {
         if (!active) return;
         setServices(res.services);
@@ -180,7 +181,7 @@ export function MappingView() {
     return () => {
       active = false;
     };
-  }, [rpc]);
+  }, [rpc, environment]);
 
   return (
     <div className="mt-4">
@@ -196,7 +197,7 @@ export function MappingView() {
         </div>
       ) : (
         <div className="mt-4 divide-y divide-border overflow-hidden rounded-lg border border-border bg-card">
-          {services.map((service) => <ServiceMapping key={service.key} service={service} />)}
+          {services.map((service) => <ServiceMapping key={service.key} service={service} environment={environment} />)}
         </div>
       )}
     </div>

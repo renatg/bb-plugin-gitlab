@@ -1,69 +1,100 @@
 import type Database from "better-sqlite3";
+import { DEFAULT_ENVIRONMENT, type Environment } from "../environments";
 import type { Deployment, PublishedTask, StoredService, SyncCursor } from "./types";
 
 export function migrate(db: Database.Database): void {
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS services (
-      key TEXT PRIMARY KEY,
-      section TEXT NOT NULL,
-      name TEXT NOT NULL,
-      image_tags TEXT NOT NULL,
-      source_repo TEXT,
-      active INTEGER NOT NULL DEFAULT 1,
-      last_refreshed_at TEXT
-    );
-    CREATE TABLE IF NOT EXISTS published_tasks (
-      service_key TEXT NOT NULL,
-      jira_key TEXT NOT NULL,
-      commit_sha TEXT NOT NULL,
-      mr_iid INTEGER,
-      deployed_at TEXT NOT NULL,
-      title TEXT NOT NULL DEFAULT '',
-      status TEXT NOT NULL DEFAULT '',
-      created_at TEXT NOT NULL DEFAULT '',
-      updated_at TEXT NOT NULL DEFAULT '',
-      link TEXT NOT NULL DEFAULT '',
-      PRIMARY KEY (service_key, jira_key, commit_sha)
-    );
-    CREATE INDEX IF NOT EXISTS idx_published_tasks_service
-      ON published_tasks (service_key, deployed_at);
-    CREATE TABLE IF NOT EXISTS deployment_tasks (
-      service_key TEXT NOT NULL,
-      jira_key TEXT NOT NULL,
-      commit_sha TEXT NOT NULL,
-      gitops_ref TEXT NOT NULL,
-      image_tag TEXT NOT NULL,
-      deployed_at TEXT NOT NULL,
-      PRIMARY KEY (service_key, jira_key, commit_sha, gitops_ref)
-    );
-    CREATE TABLE IF NOT EXISTS sync_cursor (
-      service_key TEXT PRIMARY KEY,
-      commit_sha TEXT NOT NULL,
-      synced_at TEXT NOT NULL,
-      scan_version INTEGER NOT NULL DEFAULT 0,
-      gitops_ref TEXT
-    );
-  `);
+  db.transaction(() => {
+    const legacy = hasColumn(db, "services", "key") && !hasColumn(db, "services", "environment");
+    if (legacy) {
+      db.exec(`
+        ALTER TABLE services RENAME TO legacy_services;
+        ALTER TABLE published_tasks RENAME TO legacy_published_tasks;
+        ALTER TABLE sync_cursor RENAME TO legacy_sync_cursor;
+        DROP INDEX IF EXISTS idx_published_tasks_service;
+      `);
+      if (hasColumn(db, "deployment_tasks", "service_key")) {
+        db.exec("ALTER TABLE deployment_tasks RENAME TO legacy_deployment_tasks");
+      }
+    }
 
-  // Append-only миграция для существующих БД (таблица уже без новых колонок).
-  if (!hasColumn(db, "published_tasks", "created_at")) {
-    db.exec(`ALTER TABLE published_tasks ADD COLUMN created_at TEXT NOT NULL DEFAULT ''`);
-  }
-  if (!hasColumn(db, "published_tasks", "updated_at")) {
-    db.exec(`ALTER TABLE published_tasks ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''`);
-  }
-  if (!hasColumn(db, "services", "active")) {
-    db.exec(`ALTER TABLE services ADD COLUMN active INTEGER NOT NULL DEFAULT 1`);
-  }
-  if (!hasColumn(db, "services", "last_refreshed_at")) {
-    db.exec(`ALTER TABLE services ADD COLUMN last_refreshed_at TEXT`);
-  }
-  if (!hasColumn(db, "sync_cursor", "scan_version")) {
-    db.exec(`ALTER TABLE sync_cursor ADD COLUMN scan_version INTEGER NOT NULL DEFAULT 0`);
-  }
-  if (!hasColumn(db, "sync_cursor", "gitops_ref")) {
-    db.exec(`ALTER TABLE sync_cursor ADD COLUMN gitops_ref TEXT`);
-  }
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS services (
+        environment TEXT NOT NULL DEFAULT 'dev',
+        key TEXT NOT NULL,
+        section TEXT NOT NULL,
+        name TEXT NOT NULL,
+        image_tags TEXT NOT NULL,
+        source_repo TEXT,
+        active INTEGER NOT NULL DEFAULT 1,
+        last_refreshed_at TEXT,
+        PRIMARY KEY (environment, key)
+      );
+      CREATE TABLE IF NOT EXISTS published_tasks (
+        environment TEXT NOT NULL DEFAULT 'dev',
+        service_key TEXT NOT NULL,
+        jira_key TEXT NOT NULL,
+        commit_sha TEXT NOT NULL,
+        mr_iid INTEGER,
+        deployed_at TEXT NOT NULL,
+        title TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT '',
+        updated_at TEXT NOT NULL DEFAULT '',
+        link TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY (environment, service_key, jira_key, commit_sha)
+      );
+      CREATE INDEX IF NOT EXISTS idx_published_tasks_service
+        ON published_tasks (environment, service_key, deployed_at);
+      CREATE TABLE IF NOT EXISTS deployment_tasks (
+        environment TEXT NOT NULL DEFAULT 'dev',
+        service_key TEXT NOT NULL,
+        jira_key TEXT NOT NULL,
+        commit_sha TEXT NOT NULL,
+        gitops_ref TEXT NOT NULL,
+        image_tag TEXT NOT NULL,
+        deployed_at TEXT NOT NULL,
+        PRIMARY KEY (environment, service_key, jira_key, commit_sha, gitops_ref)
+      );
+      CREATE TABLE IF NOT EXISTS sync_cursor (
+        environment TEXT NOT NULL DEFAULT 'dev',
+        service_key TEXT NOT NULL,
+        commit_sha TEXT NOT NULL,
+        synced_at TEXT NOT NULL,
+        scan_version INTEGER NOT NULL DEFAULT 0,
+        gitops_ref TEXT,
+        PRIMARY KEY (environment, service_key)
+      );
+    `);
+
+    if (!legacy) return;
+
+    const active = hasColumn(db, "legacy_services", "active") ? "active" : "1";
+    const refreshed = hasColumn(db, "legacy_services", "last_refreshed_at") ? "last_refreshed_at" : "NULL";
+    const created = hasColumn(db, "legacy_published_tasks", "created_at") ? "created_at" : "''";
+    const updated = hasColumn(db, "legacy_published_tasks", "updated_at") ? "updated_at" : "''";
+    const version = hasColumn(db, "legacy_sync_cursor", "scan_version") ? "scan_version" : "0";
+    const ref = hasColumn(db, "legacy_sync_cursor", "gitops_ref") ? "gitops_ref" : "NULL";
+    db.exec(`
+      INSERT INTO services (key, section, name, image_tags, source_repo, active, last_refreshed_at)
+      SELECT key, section, name, image_tags, source_repo, ${active}, ${refreshed} FROM legacy_services;
+      INSERT INTO published_tasks
+        (service_key, jira_key, commit_sha, mr_iid, deployed_at, title, status, created_at, updated_at, link)
+      SELECT service_key, jira_key, commit_sha, mr_iid, deployed_at, title, status, ${created}, ${updated}, link
+      FROM legacy_published_tasks;
+      INSERT INTO sync_cursor (service_key, commit_sha, synced_at, scan_version, gitops_ref)
+      SELECT service_key, commit_sha, synced_at, ${version}, ${ref} FROM legacy_sync_cursor;
+      DROP TABLE legacy_services;
+      DROP TABLE legacy_published_tasks;
+      DROP TABLE legacy_sync_cursor;
+    `);
+    if (hasColumn(db, "legacy_deployment_tasks", "service_key")) {
+      db.exec(`
+        INSERT INTO deployment_tasks (service_key, jira_key, commit_sha, gitops_ref, image_tag, deployed_at)
+        SELECT service_key, jira_key, commit_sha, gitops_ref, image_tag, deployed_at FROM legacy_deployment_tasks;
+        DROP TABLE legacy_deployment_tasks;
+      `);
+    }
+  })();
 }
 
 function hasColumn(db: Database.Database, table: string, column: string): boolean {
@@ -109,47 +140,51 @@ interface TaskRow {
   updated_at: string;
 }
 
-export function createStore(db: Database.Database): Store {
+export function createStore(db: Database.Database, environment: Environment = DEFAULT_ENVIRONMENT): Store {
   const upsertServiceStmt = db.prepare(`
-    INSERT INTO services (key, section, name, image_tags, active)
-    VALUES (@key, @section, @name, @image_tags, 1)
-    ON CONFLICT(key) DO UPDATE SET
+    INSERT INTO services (environment, key, section, name, image_tags, active)
+    VALUES (@environment, @key, @section, @name, @image_tags, 1)
+    ON CONFLICT(environment, key) DO UPDATE SET
       section = excluded.section,
       name = excluded.name,
       image_tags = excluded.image_tags,
       active = 1
   `);
-  const deactivateServicesStmt = db.prepare(`UPDATE services SET active = 0 WHERE active = 1`);
+  const deactivateServicesStmt = db.prepare(`UPDATE services SET active = 0 WHERE environment = @environment AND active = 1`);
 
   const listServicesStmt = db.prepare(
     `SELECT key, section, name, image_tags, source_repo, last_refreshed_at
-     FROM services WHERE active = 1 ORDER BY section, name`,
+     FROM services WHERE environment = @environment AND active = 1 ORDER BY section, name`,
   );
-  const setLastRefreshedStmt = db.prepare(`UPDATE services SET last_refreshed_at = ? WHERE key = ?`);
+  const setLastRefreshedStmt = db.prepare(
+    `UPDATE services SET last_refreshed_at = @lastRefreshedAt WHERE environment = @environment AND key = @serviceKey`,
+  );
 
   const setMappingStmt = db.prepare(
-    `UPDATE services SET source_repo = @source_repo WHERE key = @key AND source_repo IS NOT @source_repo`,
+    `UPDATE services SET source_repo = @source_repo
+     WHERE environment = @environment AND key = @key AND source_repo IS NOT @source_repo`,
   );
-  const deleteTasksStmt = db.prepare(`DELETE FROM published_tasks WHERE service_key = ?`);
-  const deleteDeploymentsStmt = db.prepare(`DELETE FROM deployment_tasks WHERE service_key = ?`);
-  const deleteCursorStmt = db.prepare(`DELETE FROM sync_cursor WHERE service_key = ?`);
+  const deleteTasksStmt = db.prepare(`DELETE FROM published_tasks WHERE environment = @environment AND service_key = @serviceKey`);
+  const deleteDeploymentsStmt = db.prepare(`DELETE FROM deployment_tasks WHERE environment = @environment AND service_key = @serviceKey`);
+  const deleteCursorStmt = db.prepare(`DELETE FROM sync_cursor WHERE environment = @environment AND service_key = @serviceKey`);
   function deleteServiceHistory(serviceKey: string) {
-    deleteTasksStmt.run(serviceKey);
-    deleteDeploymentsStmt.run(serviceKey);
-    deleteCursorStmt.run(serviceKey);
+    const scope = { environment, serviceKey };
+    deleteTasksStmt.run(scope);
+    deleteDeploymentsStmt.run(scope);
+    deleteCursorStmt.run(scope);
   }
   const clearTasks = db.transaction(deleteServiceHistory);
   const changeMapping = db.transaction((serviceKey: string, sourceRepo: string | null) => {
-    const result = setMappingStmt.run({ key: serviceKey, source_repo: sourceRepo });
+    const result = setMappingStmt.run({ environment, key: serviceKey, source_repo: sourceRepo });
     if (result.changes > 0) deleteServiceHistory(serviceKey);
   });
 
   const upsertTaskStmt = db.prepare(`
     INSERT INTO published_tasks
-      (service_key, jira_key, commit_sha, mr_iid, deployed_at, title, status, created_at, updated_at)
+      (environment, service_key, jira_key, commit_sha, mr_iid, deployed_at, title, status, created_at, updated_at)
     VALUES
-      (@serviceKey, @jiraKey, @commitSha, @mrIid, @deployedAt, @title, @status, @createdAt, @updatedAt)
-    ON CONFLICT(service_key, jira_key, commit_sha) DO UPDATE SET
+      (@environment, @serviceKey, @jiraKey, @commitSha, @mrIid, @deployedAt, @title, @status, @createdAt, @updatedAt)
+    ON CONFLICT(environment, service_key, jira_key, commit_sha) DO UPDATE SET
       mr_iid = excluded.mr_iid,
       title = COALESCE(NULLIF(excluded.title, ''), published_tasks.title),
       status = COALESCE(NULLIF(excluded.status, ''), published_tasks.status),
@@ -158,32 +193,33 @@ export function createStore(db: Database.Database): Store {
   `);
 
   const selectTasks = `SELECT service_key, jira_key, commit_sha, mr_iid, deployed_at, title, status, created_at, updated_at
-                       FROM published_tasks WHERE service_key = ?`;
+                       FROM published_tasks WHERE environment = @environment AND service_key = @serviceKey`;
   const taskOrder = "ORDER BY deployed_at DESC, jira_key";
   const listTasksStmt = db.prepare(`${selectTasks} ${taskOrder}`);
-  const listTasksSinceStmt = db.prepare(`${selectTasks} AND deployed_at >= ? ${taskOrder}`);
+  const listTasksSinceStmt = db.prepare(`${selectTasks} AND deployed_at >= @since ${taskOrder}`);
   const listTaskDeploymentsStmt = db.prepare(`
     SELECT t.*, d.gitops_ref, d.image_tag, d.deployed_at AS deployment_date
     FROM published_tasks t
-    LEFT JOIN deployment_tasks d USING (service_key, jira_key, commit_sha)
-    WHERE t.service_key = ? AND COALESCE(d.deployed_at, t.deployed_at) >= ?
+    LEFT JOIN deployment_tasks d USING (environment, service_key, jira_key, commit_sha)
+    WHERE t.environment = @environment AND t.service_key = @serviceKey AND COALESCE(d.deployed_at, t.deployed_at) >= @since
     ORDER BY d.gitops_ref IS NULL, julianday(COALESCE(d.deployed_at, t.deployed_at)) DESC, d.gitops_ref, t.jira_key
   `);
   const upsertDeploymentTaskStmt = db.prepare(`
-    INSERT INTO deployment_tasks (service_key, jira_key, commit_sha, gitops_ref, image_tag, deployed_at)
-    VALUES (@serviceKey, @jiraKey, @commitSha, @id, @imageTag, @deployedAt)
-    ON CONFLICT(service_key, jira_key, commit_sha, gitops_ref) DO UPDATE SET
+    INSERT INTO deployment_tasks (environment, service_key, jira_key, commit_sha, gitops_ref, image_tag, deployed_at)
+    VALUES (@environment, @serviceKey, @jiraKey, @commitSha, @id, @imageTag, @deployedAt)
+    ON CONFLICT(environment, service_key, jira_key, commit_sha, gitops_ref) DO UPDATE SET
       image_tag = excluded.image_tag,
       deployed_at = excluded.deployed_at
   `);
 
   const getCursorStmt = db.prepare(
-    `SELECT commit_sha, synced_at, scan_version, gitops_ref FROM sync_cursor WHERE service_key = ?`,
+    `SELECT commit_sha, synced_at, scan_version, gitops_ref
+     FROM sync_cursor WHERE environment = @environment AND service_key = @serviceKey`,
   );
   const setCursorStmt = db.prepare(`
-    INSERT INTO sync_cursor (service_key, commit_sha, synced_at, scan_version, gitops_ref)
-    VALUES (@serviceKey, @commitSha, @syncedAt, @scanVersion, @gitOpsRef)
-    ON CONFLICT(service_key) DO UPDATE SET
+    INSERT INTO sync_cursor (environment, service_key, commit_sha, synced_at, scan_version, gitops_ref)
+    VALUES (@environment, @serviceKey, @commitSha, @syncedAt, @scanVersion, @gitOpsRef)
+    ON CONFLICT(environment, service_key) DO UPDATE SET
       commit_sha = excluded.commit_sha,
       synced_at = excluded.synced_at,
       scan_version = excluded.scan_version,
@@ -212,6 +248,7 @@ export function createStore(db: Database.Database): Store {
 
   function upsertService(service: StoredService) {
     upsertServiceStmt.run({
+      environment,
       key: service.key,
       section: service.section,
       name: service.name,
@@ -220,14 +257,14 @@ export function createStore(db: Database.Database): Store {
   }
 
   const upsertTasks = db.transaction((tasks: PublishedTask[]) => {
-    for (const task of tasks) upsertTaskStmt.run(task);
+    for (const task of tasks) upsertTaskStmt.run({ environment, ...task });
   });
 
   const upsertDeploymentTasks = db.transaction((deployment: Deployment, tasks: PublishedTask[]) => {
     for (const task of tasks) {
-      upsertTaskStmt.run(task);
+      upsertTaskStmt.run({ environment, ...task });
       upsertDeploymentTaskStmt.run({
-        serviceKey: task.serviceKey, jiraKey: task.jiraKey, commitSha: task.commitSha, ...deployment,
+        environment, serviceKey: task.serviceKey, jiraKey: task.jiraKey, commitSha: task.commitSha, ...deployment,
       });
     }
   });
@@ -235,7 +272,7 @@ export function createStore(db: Database.Database): Store {
   return {
     reconcileServices(services) {
       const tx = db.transaction((items: StoredService[]) => {
-        deactivateServicesStmt.run();
+        deactivateServicesStmt.run({ environment });
         for (const service of items) upsertService(service);
       });
       tx(services);
@@ -244,18 +281,18 @@ export function createStore(db: Database.Database): Store {
     upsertService,
 
     listServices() {
-      return (listServicesStmt.all() as ServiceRow[]).map(toService);
+      return (listServicesStmt.all({ environment }) as ServiceRow[]).map(toService);
     },
 
     listServicesWithRefreshTime() {
-      return (listServicesStmt.all() as ServiceRow[]).map((row) => ({
+      return (listServicesStmt.all({ environment }) as ServiceRow[]).map((row) => ({
         ...toService(row),
         lastRefreshedAt: row.last_refreshed_at,
       }));
     },
 
     setServiceRefreshedAt(serviceKey, lastRefreshedAt) {
-      setLastRefreshedStmt.run(lastRefreshedAt, serviceKey);
+      setLastRefreshedStmt.run({ environment, lastRefreshedAt, serviceKey });
     },
 
     setMapping(serviceKey, sourceRepo) {
@@ -270,11 +307,12 @@ export function createStore(db: Database.Database): Store {
     upsertDeploymentTasks,
 
     listTasks(serviceKey, since) {
-      const rows = since ? listTasksSinceStmt.all(serviceKey, since) : listTasksStmt.all(serviceKey);
+      const scope = { environment, serviceKey };
+      const rows = since ? listTasksSinceStmt.all({ ...scope, since }) : listTasksStmt.all(scope);
       return (rows as TaskRow[]).map(toTask);
     },
     listTaskDeployments(serviceKey, since) {
-      const rows = listTaskDeploymentsStmt.all(serviceKey, since ?? "") as
+      const rows = listTaskDeploymentsStmt.all({ environment, serviceKey, since: since ?? "" }) as
         (TaskRow & { gitops_ref: string | null; image_tag: string; deployment_date: string })[];
       return rows.map((row) => ({
         ...toTask(row),
@@ -287,7 +325,7 @@ export function createStore(db: Database.Database): Store {
     clearTasks,
 
     getSyncCursor(serviceKey) {
-      const row = getCursorStmt.get(serviceKey) as
+      const row = getCursorStmt.get({ environment, serviceKey }) as
         | { commit_sha: string; synced_at: string; scan_version: number; gitops_ref: string | null }
         | undefined;
       return row ? {
@@ -300,6 +338,7 @@ export function createStore(db: Database.Database): Store {
 
     setSyncCursor(serviceKey, cursor) {
       setCursorStmt.run({
+        environment,
         serviceKey,
         commitSha: cursor.commitSha,
         syncedAt: cursor.syncedAt,

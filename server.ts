@@ -1,4 +1,5 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { DEFAULT_ENVIRONMENT, ENVIRONMENTS, gitOpsProjectFor, type Environment } from "./src/environments";
 import { createGitLabClient, type GitLabClient } from "./src/server/gitlab";
 import { cacheJiraLookups, createJiraClient, type JiraClient } from "./src/server/jira";
 import { hostContract } from "./src/server/hostContract";
@@ -6,7 +7,7 @@ import { createJiraKeyPattern, DEFAULT_JIRA_KEY_PATTERN } from "./src/server/key
 import { makeRemoteFetch } from "./src/server/remoteFetch";
 import { rpcContract } from "./src/server/rpcContract";
 import { discoverServices, enrichIncompleteTasks, readGitOpsService, syncService, type SyncOpts } from "./src/server/sync";
-import { createStore, migrate, type Store } from "./src/server/store";
+import { createStore, migrate } from "./src/server/store";
 import type { StoredService } from "./src/server/types";
 
 export interface ClientFactories {
@@ -26,6 +27,10 @@ export interface ClientFactories {
 const HOST_KEY = "host";
 const HOST_CALL_TIMEOUT_MS = 60000;
 const LAST_SYNC_KEY = "lastSyncAt";
+
+function lastSyncKey(environment: Environment): string {
+  return environment === DEFAULT_ENVIRONMENT ? LAST_SYNC_KEY : `${LAST_SYNC_KEY}:${environment}`;
+}
 
 interface Settings {
   gitlabApiUrl: string;
@@ -48,8 +53,8 @@ export function createPlugin(factories?: Partial<ClientFactories>) {
       gitlabToken: { type: "string", label: "GitLab token", secret: true },
       gitopsProject: {
         type: "string",
-        label: "GitOps project",
-        default: "india-2.0/infrastructure/devops/kubernetes-india-2-dev",
+        label: "GitOps project (dev)",
+        default: gitOpsProjectFor(DEFAULT_ENVIRONMENT),
       },
       jiraBaseUrl: { type: "string", label: "Jira base URL", default: "https://jira.2pp.dev" },
       jiraToken: { type: "string", label: "Jira token", secret: true },
@@ -60,7 +65,11 @@ export function createPlugin(factories?: Partial<ClientFactories>) {
 
     const db = bb.storage.database();
     migrate(db);
-    const store = createStore(db);
+    const stores = new Map(ENVIRONMENTS.map((environment) => [environment, createStore(db, environment)]));
+
+    function storeFor(environment: Environment = DEFAULT_ENVIRONMENT) {
+      return stores.get(environment)!;
+    }
 
     // Keep an in-flight sync from writing tasks after a repository change.
     let pendingMutation = Promise.resolve<unknown>(undefined);
@@ -114,8 +123,13 @@ export function createPlugin(factories?: Partial<ClientFactories>) {
       return { gitlab, jira, settings: s };
     }
 
-    async function refresh({ section, serviceKey }: { section?: string; serviceKey?: string }) {
+    async function refresh(
+      { environment = DEFAULT_ENVIRONMENT, section, serviceKey }:
+      { environment?: Environment; section?: string; serviceKey?: string },
+    ) {
       const { gitlab, jira: jiraClient, settings: s } = await buildClients();
+      const store = storeFor(environment);
+      const project = environment === DEFAULT_ENVIRONMENT ? s.gitopsProject : gitOpsProjectFor(environment);
       const jira = cacheJiraLookups(jiraClient);
       const keyPattern = createJiraKeyPattern(s.jiraKeyPattern);
 
@@ -128,16 +142,16 @@ export function createPlugin(factories?: Partial<ClientFactories>) {
         if (!service) throw new Error(`Сервис ${serviceKey} не найден.`);
         const path = `${service.key}/values.yaml.gotmpl`;
         if (service.sourceRepo) {
-          const [latest] = await gitlab.listCommits(s.gitopsProject, { path, firstParent: true, perPage: 1 });
+          const [latest] = await gitlab.listCommits(project, { path, firstParent: true, perPage: 1 });
           if (!latest) throw new Error(`В GitOps не найдена история деплоев для ${service.name}.`);
-          gitOpsHistory = { project: s.gitopsProject, path, tip: latest, latestOnly: true };
+          gitOpsHistory = { project, path, tip: latest, latestOnly: true };
         }
-        const discovered = await readGitOpsService(gitlab, s.gitopsProject, path, gitOpsHistory?.tip.id);
+        const discovered = await readGitOpsService(gitlab, project, path, gitOpsHistory?.tip.id);
         const updated = { ...service, imageTags: discovered.imageTags };
         store.upsertService(updated);
         services = [updated];
       } else {
-        const discovered = await discoverServices(gitlab, s.gitopsProject);
+        const discovered = await discoverServices(gitlab, project);
         store.reconcileServices(discovered.map((service) => ({ ...service, sourceRepo: null })));
         services = store.listServices().filter((svc) => !section || svc.section === section);
       }
@@ -155,18 +169,18 @@ export function createPlugin(factories?: Partial<ClientFactories>) {
           continue;
         }
         const failuresBeforeService = failures.length;
-        bb.realtime.publish("progress", { serviceKey: svc.key, stage: "sync" });
+        bb.realtime.publish("progress", { environment, serviceKey: svc.key, stage: "sync" });
         try {
           let service = svc;
           let history = gitOpsHistory;
           if (serviceKey === undefined) {
             const path = `${svc.key}/values.yaml.gotmpl`;
-            const [tip] = await gitlab.listCommits(s.gitopsProject, { path, firstParent: true, perPage: 1 });
+            const [tip] = await gitlab.listCommits(project, { path, firstParent: true, perPage: 1 });
             if (tip) {
-              const { imageTags } = await readGitOpsService(gitlab, s.gitopsProject, path, tip.id);
+              const { imageTags } = await readGitOpsService(gitlab, project, path, tip.id);
               service = { ...svc, imageTags };
               store.upsertService(service);
-              history = { project: s.gitopsProject, path, tip, latestOnly: false };
+              history = { project, path, tip, latestOnly: false };
             }
           }
           await syncService(gitlab, jira, store, {
@@ -187,7 +201,7 @@ export function createPlugin(factories?: Partial<ClientFactories>) {
         if (failures.length === failuresBeforeService) {
           store.setServiceRefreshedAt(svc.key, new Date().toISOString());
         }
-        bb.realtime.publish("progress", { serviceKey: svc.key, stage: "done" });
+        bb.realtime.publish("progress", { environment, serviceKey: svc.key, stage: "done" });
       }
 
       if (failures.length > 0) {
@@ -195,21 +209,28 @@ export function createPlugin(factories?: Partial<ClientFactories>) {
       }
 
       if (serviceKey === undefined) {
-        await bb.storage.kv.set(LAST_SYNC_KEY, new Date().toISOString());
+        await bb.storage.kv.set(lastSyncKey(environment), new Date().toISOString());
       }
       return { ok: true };
     }
 
     bb.rpc.register(rpcContract, {
       async refresh(scope) {
-        return mutate(() => refresh(scope));
+        return mutate(async () => {
+          try {
+            return await refresh(scope);
+          } finally {
+            bb.realtime.publish("progress", { environment: scope.environment ?? DEFAULT_ENVIRONMENT, stage: "complete" });
+          }
+        });
       },
-      async clearTasks({ serviceKey }) {
-        await mutate(() => store.clearTasks(serviceKey));
+      async clearTasks({ environment, serviceKey }) {
+        await mutate(() => storeFor(environment).clearTasks(serviceKey));
         return { ok: true };
       },
-      async list({ section, since }) {
+      async list({ environment = DEFAULT_ENVIRONMENT, section, since }) {
         const s = await currentSettings();
+        const store = storeFor(environment);
         const browse = s.jiraBaseUrl.replace(/\/+$/, "");
         const services = store.listServicesWithRefreshTime().filter((svc) => !section || svc.section === section);
         const bySection = new Map<string, typeof services>();
@@ -238,18 +259,18 @@ export function createPlugin(factories?: Partial<ClientFactories>) {
               })),
             })),
           })),
-          lastSyncAt: (await bb.storage.kv.get<string>(LAST_SYNC_KEY)) ?? null,
+          lastSyncAt: (await bb.storage.kv.get<string>(lastSyncKey(environment))) ?? null,
         };
       },
-      listServices() {
-        return { services: store.listServices() };
+      listServices(scope) {
+        return { services: storeFor(scope?.environment).listServices() };
       },
-      async setMapping({ serviceKey, sourceRepo }) {
-        await mutate(() => store.setMapping(serviceKey, sourceRepo));
+      async setMapping({ environment, serviceKey, sourceRepo }) {
+        await mutate(() => storeFor(environment).setMapping(serviceKey, sourceRepo));
         return { ok: true };
       },
-      async clearMapping({ serviceKey }) {
-        await mutate(() => store.clearMapping(serviceKey));
+      async clearMapping({ environment, serviceKey }) {
+        await mutate(() => storeFor(environment).clearMapping(serviceKey));
         return { ok: true };
       },
       async searchRepos({ query }) {

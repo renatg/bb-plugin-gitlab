@@ -56,6 +56,27 @@ describe("published_tasks", () => {
     ...over,
   });
 
+  test("хранит задачи, деплои и курсоры одинакового сервиса по окружениям", () => {
+    const dev = createStore(db);
+    const stage = createStore(db, "stage");
+    const deployment = { id: "gitops-1", imageTag: "dev-latest", deployedAt: "2026-01-16T00:00:00Z" };
+    const cursor = { commitSha: "abc", syncedAt: deployment.deployedAt, scanVersion: 1 };
+    dev.upsertDeploymentTasks(deployment, [task({ title: "Задача dev" })]);
+    stage.upsertDeploymentTasks({ ...deployment, imageTag: "stage-latest" }, [task({ title: "Задача stage" })]);
+    dev.setSyncCursor("k1", cursor);
+    stage.setSyncCursor("k1", { ...cursor, commitSha: "def" });
+
+    expect(dev.listTaskDeployments("k1")).toMatchObject([{ title: "Задача dev", deployment }]);
+    expect(stage.listTaskDeployments("k1")).toMatchObject([
+      { title: "Задача stage", deployment: { imageTag: "stage-latest" } },
+    ]);
+    stage.clearTasks("k1");
+    expect(stage.listTaskDeployments("k1")).toEqual([]);
+    expect(stage.getSyncCursor("k1")).toBeNull();
+    expect(dev.listTaskDeployments("k1")).toHaveLength(1);
+    expect(dev.getSyncCursor("k1")).toEqual(cursor);
+  });
+
   test("upsertTasks дедуплицирует по (serviceKey, jiraKey, commitSha)", () => {
     const store = createStore(db);
     store.upsertTasks([task({}), task({})]);
@@ -142,6 +163,16 @@ describe("migrate добавление колонок", () => {
       INSERT INTO published_tasks
         (service_key, jira_key, commit_sha, deployed_at)
         VALUES ('k1', 'IND2-1', 'abc', '2026-01-15T00:00:00Z');
+      CREATE TABLE deployment_tasks (
+        service_key TEXT NOT NULL,
+        jira_key TEXT NOT NULL,
+        commit_sha TEXT NOT NULL,
+        gitops_ref TEXT NOT NULL,
+        image_tag TEXT NOT NULL,
+        deployed_at TEXT NOT NULL,
+        PRIMARY KEY (service_key, jira_key, commit_sha, gitops_ref)
+      );
+      INSERT INTO deployment_tasks VALUES ('k1', 'IND2-1', 'abc', 'gitops-1', 'abc', '2026-01-15T00:00:00Z');
     `);
     migrate(raw);
 
@@ -158,6 +189,9 @@ describe("migrate добавление колонок", () => {
     expect(createStore(raw).listServices()).toMatchObject([{ key: "k1", sourceRepo: "group/repo" }]);
     expect(createStore(raw).listServicesWithRefreshTime()).toMatchObject([{ key: "k1", lastRefreshedAt: null }]);
     expect(createStore(raw).getSyncCursor("k1")).toMatchObject({ commitSha: "abc", scanVersion: 0 });
+    expect(createStore(raw).listTaskDeployments("k1")).toMatchObject([{ deployment: { id: "gitops-1" } }]);
+    expect(createStore(raw, "stage").listServices()).toEqual([]);
+    expect(createStore(raw, "stage").listTaskDeployments("k1")).toEqual([]);
   });
 });
 

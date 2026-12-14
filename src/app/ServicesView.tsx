@@ -6,6 +6,7 @@ import {
 } from "@/components/ui/dialog";
 import { Icon } from "@/components/ui/icon";
 import { Tooltip } from "@/components/ui/tooltip";
+import type { Environment } from "@/src/environments";
 import type { RpcContract, ServiceWithTasksDto, TaskDto } from "@/src/server/rpcContract";
 
 type Sections = { section: string; services: ServiceWithTasksDto[] }[];
@@ -235,7 +236,7 @@ function ServicePanel({
   );
 }
 
-export function ServicesView() {
+export function ServicesView({ environment }: { environment: Environment }) {
   const rpc = useRpc<RpcContract>();
   const [sections, setSections] = useState<Sections | null>(null);
   const [listError, setListError] = useState<string | null>(null);
@@ -250,7 +251,7 @@ export function ServicesView() {
 
   useEffect(() => {
     let active = true;
-    const input = since ? { since } : {};
+    const input = { environment, ...(since && { since }) };
     rpc
       .call("list", input)
       .then((res) => {
@@ -265,7 +266,7 @@ export function ServicesView() {
     return () => {
       active = false;
     };
-  }, [rpc, since, listVersion]);
+  }, [rpc, environment, since, listVersion]);
 
   const runAction = useCallback(async (action: ServiceAction) => {
     const errorKey = action.serviceKey ?? "";
@@ -273,9 +274,9 @@ export function ServicesView() {
     setActionErrors((errors) => ({ ...errors, [errorKey]: "" }));
     try {
       if (action.kind === "clearTasks") {
-        await rpc.call("clearTasks", { serviceKey: action.serviceKey });
+        await rpc.call("clearTasks", { environment, serviceKey: action.serviceKey });
       } else {
-        await rpc.call("refresh", action.serviceKey ? { serviceKey: action.serviceKey } : {});
+        await rpc.call("refresh", { environment, ...(action.serviceKey && { serviceKey: action.serviceKey }) });
       }
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : String(cause);
@@ -284,9 +285,13 @@ export function ServicesView() {
       refetch();
       setPendingAction(null);
     }
-  }, [rpc, refetch]);
+  }, [rpc, environment, refetch]);
 
-  useRealtime("progress", refetch);
+  useRealtime("progress", (payload) => {
+    if (payload && typeof payload === "object" && "environment" in payload && payload.environment === environment) {
+      refetch();
+    }
+  });
 
   const onChangeSince = (value: string) => {
     setSince(value);

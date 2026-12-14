@@ -1,5 +1,8 @@
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
+import { ENVIRONMENTS } from "../environments";
+
+const environment = z.enum(ENVIRONMENTS).optional();
 
 export const serviceSchema = z.object({
   key: z.string(),
@@ -39,15 +42,15 @@ export type ProjectSummaryDto = z.infer<typeof projectSummarySchema>;
 
 export const rpcContract = defineRpcContract({
   refresh: {
-    input: z.object({ section: z.string().optional(), serviceKey: z.string().min(1).optional() }).strict(),
+    input: z.object({ environment, section: z.string().optional(), serviceKey: z.string().min(1).optional() }).strict(),
     output: z.object({ ok: z.boolean() }),
   },
   clearTasks: {
-    input: z.object({ serviceKey: z.string().min(1) }).strict(),
+    input: z.object({ environment, serviceKey: z.string().min(1) }).strict(),
     output: z.object({ ok: z.boolean() }),
   },
   list: {
-    input: z.object({ section: z.string().optional(), since: z.string().optional() }).strict(),
+    input: z.object({ environment, section: z.string().optional(), since: z.string().optional() }).strict(),
     output: z.object({
       sections: z.array(
         z.object({
@@ -59,15 +62,15 @@ export const rpcContract = defineRpcContract({
     }),
   },
   listServices: {
-    input: z.null(),
+    input: z.object({ environment }).strict().nullable(),
     output: z.object({ services: z.array(serviceSchema) }),
   },
   setMapping: {
-    input: z.object({ serviceKey: z.string(), sourceRepo: z.string() }).strict(),
+    input: z.object({ environment, serviceKey: z.string(), sourceRepo: z.string() }).strict(),
     output: z.object({ ok: z.boolean() }),
   },
   clearMapping: {
-    input: z.object({ serviceKey: z.string() }).strict(),
+    input: z.object({ environment, serviceKey: z.string() }).strict(),
     output: z.object({ ok: z.boolean() }),
   },
   searchRepos: {

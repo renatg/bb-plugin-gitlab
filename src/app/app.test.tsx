@@ -76,6 +76,35 @@ const listResult = {
 };
 
 describe("DeployPanel", () => {
+  test("переключает окружение в обеих вкладках и запоминает выбор", async () => {
+    const list = vi.fn(({ environment }: { environment?: string }) => (
+      environment === "stage" ? { ...listResult, sections: [] } : listResult
+    ));
+    const listServices = vi.fn(() => ({ services: [] }));
+    const refresh = vi.fn(() => ({ ok: true }));
+    const slot = await render({ list, listServices, refresh });
+    await slot.findByText("docgenerator");
+
+    const select = slot.getByRole("combobox", { name: "Окружение" });
+    expect(within(select).getAllByRole("option").map((option) => option.textContent))
+      .toEqual(["dev", "stage", "hotfix", "prod"]);
+    expect(select).toHaveProperty("value", "dev");
+    fireEvent.change(select, { target: { value: "stage" } });
+    await slot.findByText(/Нет сервисов/);
+    expect(slot.queryByText("docgenerator")).toBeNull();
+    expect(list).toHaveBeenLastCalledWith({ environment: "stage" });
+    fireEvent.click(slot.getByRole("button", { name: "Обновить" }));
+    await waitFor(() => expect(refresh).toHaveBeenCalledWith({ environment: "stage" }));
+
+    fireEvent.click(slot.getByRole("button", { name: "Маппинг" }));
+    await waitFor(() => expect(listServices).toHaveBeenLastCalledWith({ environment: "stage" }));
+
+    mounted.pop()?.lifecycle.unmount();
+    const reopened = await render({ list });
+    expect(reopened.getByRole("combobox", { name: "Окружение" })).toHaveProperty("value", "stage");
+    await reopened.findByText(/Нет сервисов/);
+  });
+
   test("рендерит секции, сервисы, тэги и задачи по кнопке «Обновить»", async () => {
     const calls: string[] = [];
     const rpc = {
@@ -202,6 +231,7 @@ describe("DeployPanel", () => {
     const other = slot.getByRole("button", { name: "Обновить nomap" });
     fireEvent.click(button);
     await waitFor(() => expect(refresh).toHaveBeenCalledExactlyOnceWith({
+      environment: "dev",
       serviceKey: "external-services/services/docgenerator",
     }));
     expect(button.getAttribute("aria-busy")).toBe("true");
@@ -252,6 +282,7 @@ describe("DeployPanel", () => {
     fireEvent.click(confirmation.getByRole("button", { name: "Очистить" }));
     await slot.findByText("Задачи не найдены за период.");
     expect(clearTasks).toHaveBeenCalledExactlyOnceWith({
+      environment: "dev",
       serviceKey: "external-services/services/docgenerator",
     });
     expect(slot.queryByRole("link", { name: "IND2-1" })).toBeNull();
@@ -316,6 +347,7 @@ describe("DeployPanel", () => {
 
     fireEvent.click(first.getByRole("button", { name: "Сохранить" }));
     await waitFor(() => expect(setMapping).toHaveBeenCalledWith({
+      environment: "dev",
       serviceKey: "external-services/services/docgenerator",
       sourceRepo: "group/catalog-api",
     }));
@@ -385,11 +417,11 @@ describe("DeployPanel", () => {
     ));
     const slot = await render({ list });
     await slot.findByText(/Нет сервисов/);
-    expect(list).toHaveBeenLastCalledWith({ since: "2026-02-01" });
+    expect(list).toHaveBeenLastCalledWith({ environment: "dev", since: "2026-02-01" });
 
     fireEvent.click(slot.getByRole("button", { name: "Сбросить дату" }));
     await slot.findByText("docgenerator");
-    expect(list).toHaveBeenLastCalledWith({});
+    expect(list).toHaveBeenLastCalledWith({ environment: "dev" });
     expect(localStorage.getItem(SINCE_KEY)).toBeNull();
     expect(slot.getByLabelText("Дата начала")).toHaveProperty("value", "");
     expect(slot.getByText("За весь период")).toBeTruthy();
@@ -404,7 +436,7 @@ describe("DeployPanel", () => {
       since ? { ...listResult, sections: [] } : oldList
     ));
     const slot = await render({ list, refresh: () => pendingRefresh });
-    await waitFor(() => expect(list).toHaveBeenCalledWith({}));
+    await waitFor(() => expect(list).toHaveBeenCalledWith({ environment: "dev" }));
 
     fireEvent.click(await slot.findByRole("button", { name: "Обновить" }));
     fireEvent.change(await slot.findByLabelText("Дата начала"), { target: { value: "2026-02-01" } });
@@ -412,7 +444,7 @@ describe("DeployPanel", () => {
 
     await act(async () => finishRefresh({ ok: true }));
     expect(list).toHaveBeenCalledTimes(3);
-    expect(list).toHaveBeenLastCalledWith({ since: "2026-02-01" });
+    expect(list).toHaveBeenLastCalledWith({ environment: "dev", since: "2026-02-01" });
 
     await act(async () => finishOldList(listResult));
     expect(slot.queryByText("docgenerator")).toBeNull();

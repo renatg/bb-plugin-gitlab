@@ -46,6 +46,41 @@ async function host(gitlab: GitLabClient, jira: JiraClient = stubJira()) {
 }
 
 describe("server factory", () => {
+  test("выбирает GitOps-проект и читает кэш выбранного окружения", async () => {
+    const serviceKey = "external-services/services/docgenerator";
+    const path = `${serviceKey}/values.yaml.gotmpl`;
+    const getRepositoryTree = vi.fn<GitLabClient["getRepositoryTree"]>(async () => [
+      { type: "blob", path, name: "values.yaml.gotmpl" },
+    ]);
+    const getRawFile = vi.fn<GitLabClient["getRawFile"]>(async (project) => (
+      `containers:\n  main:\n    image: r/doc:${project.split("-").at(-1)}-latest\n`
+    ));
+    const h = await host(stubGitlab({ getRepositoryTree, getRawFile }));
+
+    expect(await h.behavior.callRpc("list", { environment: "stage" }))
+      .toEqual({ sections: [], lastSyncAt: null });
+    for (const environment of ["dev", "stage", "hotfix", "prod"]) {
+      const project = SETTINGS.gitopsProject.replace(/-dev$/, `-${environment}`);
+      await h.behavior.callRpc("refresh", { environment });
+      expect(getRepositoryTree).toHaveBeenLastCalledWith(project, { recursive: true, perPage: 100 });
+      expect(getRawFile).toHaveBeenLastCalledWith(project, path, undefined);
+      expect(await h.behavior.callRpc("listServices", { environment })).toMatchObject({
+        services: [{ imageTags: [`${environment}-latest`], sourceRepo: null }],
+      });
+    }
+
+    await h.behavior.callRpc("setMapping", { environment: "stage", serviceKey, sourceRepo: "group/repo" });
+    expect(await h.behavior.callRpc("listServices", { environment: "stage" })).toMatchObject({
+      services: [{ imageTags: ["stage-latest"], sourceRepo: "group/repo" }],
+    });
+    expect(await h.behavior.callRpc("listServices", null)).toMatchObject({
+      services: [{ imageTags: ["dev-latest"], sourceRepo: null }],
+    });
+    expect(await h.behavior.callRpc("list", { environment: "stage" })).toMatchObject({
+      lastSyncAt: expect.any(String),
+    });
+  });
+
   test("listServices возвращает пустой список до refresh", async () => {
     const h = await host(stubGitlab());
     const res = await h.behavior.callRpc("listServices", null);

@@ -5,13 +5,14 @@ shipped into it.
 ## What you get
 
 - A **Deploy** page in the left sidebar with two tabs:
-  - **Services** — the services of `kubernetes-india-2-dev` (the
-    `external-services` and `dedicated-services` sections, `dev` environment),
+  - **Services** — the services of the selected GitOps project (the
+    `external-services` and `dedicated-services` sections),
     their image tags, and the list of published Jira tasks with a title,
     status, and link. A **Refresh** button and a period filter re-fetch on
     demand.
-  - **Mapping** — map each service to its source repository through GitLab
-    search, so its tasks can be resolved.
+  - **Mapping** — map each service in the selected environment to its source
+    repository through GitLab search, so its tasks can be resolved.
+- Choose `dev`, `stage`, `hotfix`, or `prod` next to the host selector.
 - Read-only: the plugin never mutates anything in GitLab or Jira.
 - Incremental sync over a SQLite cache, so refreshes stay quick.
 
