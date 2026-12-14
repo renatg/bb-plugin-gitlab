@@ -1,10 +1,69 @@
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 
+export const serviceSchema = z.object({
+  key: z.string(),
+  section: z.string(),
+  name: z.string(),
+  imageTags: z.array(z.string()),
+  sourceRepo: z.string().nullable(),
+});
+export type ServiceDto = z.infer<typeof serviceSchema>;
+
+export const taskSchema = z.object({
+  serviceKey: z.string(),
+  jiraKey: z.string(),
+  title: z.string(),
+  status: z.string(),
+  link: z.string(),
+  commitSha: z.string(),
+  mrIid: z.number().nullable(),
+  deployedAt: z.string(),
+});
+export type TaskDto = z.infer<typeof taskSchema>;
+
+export const serviceWithTasksSchema = serviceSchema.extend({
+  tasks: z.array(taskSchema),
+});
+export type ServiceWithTasksDto = z.infer<typeof serviceWithTasksSchema>;
+
+export const projectSummarySchema = z.object({
+  id: z.number(),
+  path_with_namespace: z.string(),
+});
+export type ProjectSummaryDto = z.infer<typeof projectSummarySchema>;
+
 export const rpcContract = defineRpcContract({
-  status: {
+  refresh: {
+    input: z.object({ section: z.string().optional() }).strict(),
+    output: z.object({ ok: z.boolean() }),
+  },
+  list: {
+    input: z.object({ section: z.string().optional(), since: z.string().optional() }).strict(),
+    output: z.object({
+      sections: z.array(
+        z.object({
+          section: z.string(),
+          services: z.array(serviceWithTasksSchema),
+        }),
+      ),
+    }),
+  },
+  listServices: {
     input: z.null(),
-    output: z.object({ ready: z.boolean() }),
+    output: z.object({ services: z.array(serviceSchema) }),
+  },
+  setMapping: {
+    input: z.object({ serviceKey: z.string(), sourceRepo: z.string() }).strict(),
+    output: z.object({ ok: z.boolean() }),
+  },
+  clearMapping: {
+    input: z.object({ serviceKey: z.string() }).strict(),
+    output: z.object({ ok: z.boolean() }),
+  },
+  searchRepos: {
+    input: z.object({ query: z.string() }).strict(),
+    output: z.object({ projects: z.array(projectSummarySchema) }),
   },
 });
 

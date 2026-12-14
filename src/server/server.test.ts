@@ -1,0 +1,101 @@
+import { describe, expect, test } from "vitest";
+import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
+import { createPlugin } from "../../server";
+import type { GitLabClient } from "./gitlab";
+import type { JiraClient } from "./jira";
+
+function stubGitlab(over: Partial<GitLabClient> = {}): GitLabClient {
+  return {
+    getRepositoryTree: async () => [],
+    getRawFile: async () => "",
+    getCommit: async () => ({ id: "x", short_id: "x", title: "", message: "", parent_ids: [], created_at: "" }),
+    getTag: async () => ({ name: "", commit: { id: "" } }),
+    listCommits: async () => [],
+    getMergeRequestsForCommit: async () => [],
+    searchProjects: async () => [],
+    getProject: async () => ({ id: 1, path_with_namespace: "", default_branch: "main" }),
+    ...over,
+  };
+}
+
+function stubJira(): JiraClient {
+  return { getIssue: async () => null };
+}
+
+const SETTINGS = {
+  gitlabApiUrl: "https://gl-1.2pp.dev/api/v4",
+  gitlabToken: "tok",
+  gitopsProject: "india-2.0/infrastructure/devops/kubernetes-india-2-dev",
+  jiraBaseUrl: "https://jira.example.com",
+  jiraToken: "jtok",
+};
+
+async function host(gitlab: GitLabClient, jira: JiraClient = stubJira()) {
+  const plugin = createPlugin({
+    createGitLab: () => gitlab,
+    createJira: () => jira,
+  });
+  const fake = createFakePluginHost({ pluginId: "gitlab", settings: SETTINGS });
+  const { bb, harness } = fake;
+  await plugin(bb);
+  return harness;
+}
+
+describe("server factory", () => {
+  test("listServices возвращает пустой список до refresh", async () => {
+    const h = await host(stubGitlab());
+    const res = await h.behavior.callRpc("listServices", null);
+    expect(res).toEqual({ services: [] });
+  });
+
+  test("refresh обнаруживает и сохраняет сервисы", async () => {
+    const gitlab = stubGitlab({
+      getRepositoryTree: async () => [
+        { type: "blob", path: "external-services/services/docgenerator/values.yaml.gotmpl", name: "values.yaml.gotmpl" },
+      ],
+      getRawFile: async () => "containers:\n  main:\n    image: r/doc:687b98c9\n",
+    });
+    const h = await host(gitlab);
+    await h.behavior.callRpc("refresh", {});
+    const res = await h.behavior.callRpc("listServices", null);
+    expect(res).toEqual({
+      services: [
+        { key: "external-services/services/docgenerator", section: "external-services", name: "docgenerator", imageTags: ["687b98c9"], sourceRepo: null },
+      ],
+    });
+  });
+
+  test("setMapping/clearMapping отражаются в listServices", async () => {
+    const gitlab = stubGitlab({
+      getRepositoryTree: async () => [
+        { type: "blob", path: "external-services/services/docgenerator/values.yaml.gotmpl", name: "values.yaml.gotmpl" },
+      ],
+      getRawFile: async () => "containers:\n  main:\n    image: r/doc:687b98c9\n",
+    });
+    const h = await host(gitlab);
+    await h.behavior.callRpc("refresh", {});
+    await h.behavior.callRpc("setMapping", { serviceKey: "external-services/services/docgenerator", sourceRepo: "india-2.0/ext/docgenerator" });
+    let res = await h.behavior.callRpc("listServices", null);
+    expect((res as { services: { sourceRepo: string | null }[] }).services[0].sourceRepo).toBe("india-2.0/ext/docgenerator");
+    await h.behavior.callRpc("clearMapping", { serviceKey: "external-services/services/docgenerator" });
+    res = await h.behavior.callRpc("listServices", null);
+    expect((res as { services: { sourceRepo: string | null }[] }).services[0].sourceRepo).toBeNull();
+  });
+
+  test("searchRepos делегирует клиенту", async () => {
+    const gitlab = stubGitlab({
+      searchProjects: async () => [{ id: 7, path_with_namespace: "india-2.0/ext/docgenerator" }],
+    });
+    const h = await host(gitlab);
+    const res = await h.behavior.callRpc("searchRepos", { query: "doc" });
+    expect(res).toEqual({ projects: [{ id: 7, path_with_namespace: "india-2.0/ext/docgenerator" }] });
+  });
+
+  test("секреты не выходят в listServices", async () => {
+    const h = await host(stubGitlab());
+    const res = await h.behavior.callRpc("listServices", null);
+    const json = JSON.stringify(res);
+    expect(json).not.toContain("tok");
+    expect(json).not.toContain("jtok");
+  });
+});
