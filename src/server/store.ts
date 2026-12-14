@@ -1,5 +1,5 @@
 import type Database from "better-sqlite3";
-import type { PublishedTask, StoredService, SyncCursor } from "./types";
+import type { Deployment, PublishedTask, StoredService, SyncCursor } from "./types";
 
 export function migrate(db: Database.Database): void {
   db.exec(`
@@ -27,11 +27,21 @@ export function migrate(db: Database.Database): void {
     );
     CREATE INDEX IF NOT EXISTS idx_published_tasks_service
       ON published_tasks (service_key, deployed_at);
+    CREATE TABLE IF NOT EXISTS deployment_tasks (
+      service_key TEXT NOT NULL,
+      jira_key TEXT NOT NULL,
+      commit_sha TEXT NOT NULL,
+      gitops_ref TEXT NOT NULL,
+      image_tag TEXT NOT NULL,
+      deployed_at TEXT NOT NULL,
+      PRIMARY KEY (service_key, jira_key, commit_sha, gitops_ref)
+    );
     CREATE TABLE IF NOT EXISTS sync_cursor (
       service_key TEXT PRIMARY KEY,
       commit_sha TEXT NOT NULL,
       synced_at TEXT NOT NULL,
-      scan_version INTEGER NOT NULL DEFAULT 0
+      scan_version INTEGER NOT NULL DEFAULT 0,
+      gitops_ref TEXT
     );
   `);
 
@@ -51,6 +61,9 @@ export function migrate(db: Database.Database): void {
   if (!hasColumn(db, "sync_cursor", "scan_version")) {
     db.exec(`ALTER TABLE sync_cursor ADD COLUMN scan_version INTEGER NOT NULL DEFAULT 0`);
   }
+  if (!hasColumn(db, "sync_cursor", "gitops_ref")) {
+    db.exec(`ALTER TABLE sync_cursor ADD COLUMN gitops_ref TEXT`);
+  }
 }
 
 function hasColumn(db: Database.Database, table: string, column: string): boolean {
@@ -68,6 +81,8 @@ export interface Store {
   clearMapping(serviceKey: string): void;
   upsertTasks(tasks: PublishedTask[]): void;
   listTasks(serviceKey: string, since?: string): PublishedTask[];
+  upsertDeploymentTasks(deployment: Deployment, tasks: PublishedTask[]): void;
+  listTaskDeployments(serviceKey: string, since?: string): (PublishedTask & { deployment?: Deployment })[];
   clearTasks(serviceKey: string): void;
   getSyncCursor(serviceKey: string): SyncCursor | null;
   setSyncCursor(serviceKey: string, cursor: SyncCursor): void;
@@ -116,9 +131,11 @@ export function createStore(db: Database.Database): Store {
     `UPDATE services SET source_repo = @source_repo WHERE key = @key AND source_repo IS NOT @source_repo`,
   );
   const deleteTasksStmt = db.prepare(`DELETE FROM published_tasks WHERE service_key = ?`);
+  const deleteDeploymentsStmt = db.prepare(`DELETE FROM deployment_tasks WHERE service_key = ?`);
   const deleteCursorStmt = db.prepare(`DELETE FROM sync_cursor WHERE service_key = ?`);
   function deleteServiceHistory(serviceKey: string) {
     deleteTasksStmt.run(serviceKey);
+    deleteDeploymentsStmt.run(serviceKey);
     deleteCursorStmt.run(serviceKey);
   }
   const clearTasks = db.transaction(deleteServiceHistory);
@@ -145,17 +162,32 @@ export function createStore(db: Database.Database): Store {
   const taskOrder = "ORDER BY deployed_at DESC, jira_key";
   const listTasksStmt = db.prepare(`${selectTasks} ${taskOrder}`);
   const listTasksSinceStmt = db.prepare(`${selectTasks} AND deployed_at >= ? ${taskOrder}`);
+  const listTaskDeploymentsStmt = db.prepare(`
+    SELECT t.*, d.gitops_ref, d.image_tag, d.deployed_at AS deployment_date
+    FROM published_tasks t
+    LEFT JOIN deployment_tasks d USING (service_key, jira_key, commit_sha)
+    WHERE t.service_key = ? AND COALESCE(d.deployed_at, t.deployed_at) >= ?
+    ORDER BY d.gitops_ref IS NULL, julianday(COALESCE(d.deployed_at, t.deployed_at)) DESC, d.gitops_ref, t.jira_key
+  `);
+  const upsertDeploymentTaskStmt = db.prepare(`
+    INSERT INTO deployment_tasks (service_key, jira_key, commit_sha, gitops_ref, image_tag, deployed_at)
+    VALUES (@serviceKey, @jiraKey, @commitSha, @id, @imageTag, @deployedAt)
+    ON CONFLICT(service_key, jira_key, commit_sha, gitops_ref) DO UPDATE SET
+      image_tag = excluded.image_tag,
+      deployed_at = excluded.deployed_at
+  `);
 
   const getCursorStmt = db.prepare(
-    `SELECT commit_sha, synced_at, scan_version FROM sync_cursor WHERE service_key = ?`,
+    `SELECT commit_sha, synced_at, scan_version, gitops_ref FROM sync_cursor WHERE service_key = ?`,
   );
   const setCursorStmt = db.prepare(`
-    INSERT INTO sync_cursor (service_key, commit_sha, synced_at, scan_version)
-    VALUES (@serviceKey, @commitSha, @syncedAt, @scanVersion)
+    INSERT INTO sync_cursor (service_key, commit_sha, synced_at, scan_version, gitops_ref)
+    VALUES (@serviceKey, @commitSha, @syncedAt, @scanVersion, @gitOpsRef)
     ON CONFLICT(service_key) DO UPDATE SET
       commit_sha = excluded.commit_sha,
       synced_at = excluded.synced_at,
-      scan_version = excluded.scan_version
+      scan_version = excluded.scan_version,
+      gitops_ref = excluded.gitops_ref
   `);
 
   const toService = (row: ServiceRow): StoredService => ({
@@ -186,6 +218,19 @@ export function createStore(db: Database.Database): Store {
       image_tags: JSON.stringify(service.imageTags),
     });
   }
+
+  const upsertTasks = db.transaction((tasks: PublishedTask[]) => {
+    for (const task of tasks) upsertTaskStmt.run(task);
+  });
+
+  const upsertDeploymentTasks = db.transaction((deployment: Deployment, tasks: PublishedTask[]) => {
+    for (const task of tasks) {
+      upsertTaskStmt.run(task);
+      upsertDeploymentTaskStmt.run({
+        serviceKey: task.serviceKey, jiraKey: task.jiraKey, commitSha: task.commitSha, ...deployment,
+      });
+    }
+  });
 
   return {
     reconcileServices(services) {
@@ -221,40 +266,35 @@ export function createStore(db: Database.Database): Store {
       changeMapping(serviceKey, null);
     },
 
-    upsertTasks(tasks) {
-      const tx = db.transaction((items: PublishedTask[]) => {
-        for (const t of items) {
-          upsertTaskStmt.run({
-            serviceKey: t.serviceKey,
-            jiraKey: t.jiraKey,
-            commitSha: t.commitSha,
-            mrIid: t.mrIid,
-            deployedAt: t.deployedAt,
-            title: t.title,
-            status: t.status,
-            createdAt: t.createdAt,
-            updatedAt: t.updatedAt,
-          });
-        }
-      });
-      tx(tasks);
-    },
+    upsertTasks,
+    upsertDeploymentTasks,
 
     listTasks(serviceKey, since) {
       const rows = since ? listTasksSinceStmt.all(serviceKey, since) : listTasksStmt.all(serviceKey);
       return (rows as TaskRow[]).map(toTask);
+    },
+    listTaskDeployments(serviceKey, since) {
+      const rows = listTaskDeploymentsStmt.all(serviceKey, since ?? "") as
+        (TaskRow & { gitops_ref: string | null; image_tag: string; deployment_date: string })[];
+      return rows.map((row) => ({
+        ...toTask(row),
+        ...(row.gitops_ref === null ? {} : {
+          deployment: { id: row.gitops_ref, imageTag: row.image_tag, deployedAt: row.deployment_date },
+        }),
+      }));
     },
 
     clearTasks,
 
     getSyncCursor(serviceKey) {
       const row = getCursorStmt.get(serviceKey) as
-        | { commit_sha: string; synced_at: string; scan_version: number }
+        | { commit_sha: string; synced_at: string; scan_version: number; gitops_ref: string | null }
         | undefined;
       return row ? {
         commitSha: row.commit_sha,
         syncedAt: row.synced_at,
         scanVersion: row.scan_version,
+        ...(row.gitops_ref === null ? {} : { gitOpsRef: row.gitops_ref }),
       } : null;
     },
 
@@ -264,6 +304,7 @@ export function createStore(db: Database.Database): Store {
         commitSha: cursor.commitSha,
         syncedAt: cursor.syncedAt,
         scanVersion: cursor.scanVersion,
+        gitOpsRef: cursor.gitOpsRef ?? null,
       });
     },
   };

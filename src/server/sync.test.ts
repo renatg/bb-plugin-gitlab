@@ -360,7 +360,7 @@ describe("syncService", () => {
       sourceRepo: "repo",
       periodDays: 90,
       keyPattern: /IND2-\d+/g,
-      gitOpsHistory: { project: "gitops", path: "values.yaml.gotmpl", ref: "values-tip" },
+      gitOpsHistory: { project: "gitops", path: "values.yaml.gotmpl", tip: commit({ id: "values-tip" }), latestOnly: true },
     })).rejects.toThrow("не найден тег предыдущего деплоя");
     expect(listCommits).toHaveBeenCalledExactlyOnceWith("gitops", expect.objectContaining({
       path: "values.yaml.gotmpl",

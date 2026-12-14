@@ -114,7 +114,7 @@ describe("refresh and cached services", () => {
     const anotherFile = { ...serviceFile, path: `${anotherServiceKey}/values.yaml.gotmpl` };
     const previousSha = "abcdef1";
     const latestValues = { ...commit, id: "latest-values" };
-    const sameTagValues = { ...commit, id: "same-tag-values" };
+    const sameTagValues = { ...commit, id: "same-tag-values", created_at: new Date(Date.now() - 3_600_000).toISOString() };
     const previousValues = { ...commit, id: "previous-values" };
     const getRepositoryTree = vi.fn(async () => [serviceFile, anotherFile]);
     const getRawFile = vi.fn<GitLabClient["getRawFile"]>(async (_project, path, ref) => {
@@ -187,7 +187,14 @@ describe("refresh and cached services", () => {
       sections: [{
         services: [
           { key: anotherServiceKey, lastRefreshedAt: previousSync, tasks: [{ jiraKey: "IND-1" }] },
-          { key: serviceKey, lastRefreshedAt: refreshedAt, tasks: [{ jiraKey: "EXS-1489" }] },
+          {
+            key: serviceKey,
+            lastRefreshedAt: refreshedAt,
+            tasks: [{
+              jiraKey: "EXS-1489",
+              deployment: { id: sameTagValues.id, imageTag: commit.id, deployedAt: sameTagValues.created_at },
+            }],
+          },
         ],
       }],
       lastSyncAt: previousSync,
@@ -222,7 +229,7 @@ describe("refresh and cached services", () => {
       ],
       getRawFile: async () => `image: r/demo:${commit.id}`,
       getCommit: async () => ({ ...commit, message: "" }),
-      listCommits: async () => [
+      listCommits: async (project) => project === SETTINGS.gitopsProject ? [] : [
         { ...commit, message: "IND2-1" },
         { ...commit, id: "abcdef1", message: "IND2-1" },
       ],
@@ -238,13 +245,70 @@ describe("refresh and cached services", () => {
     expect(getIssue.mock.calls).toEqual([["IND2-1"], ["IND2-1"]]);
   });
 
+  test("общее обновление группирует задачи по нескольким деплоям и фильтрует по их датам", async () => {
+    const now = Date.now();
+    const createdAt = (daysAgo: number) => new Date(now - daysAgo * 86_400_000).toISOString();
+    const latestImage = "7f78d02d";
+    const previousImage = "2.4.0";
+    const previousSha = "abcdef1";
+    const baseSha = "abcdef2";
+    const snapshots = [
+      { ...commit, id: "latest-values", created_at: createdAt(0), tag: latestImage },
+      { ...commit, id: "previous-values", created_at: createdAt(3), tag: previousImage },
+      { ...commit, id: "older-values", created_at: createdAt(100), tag: baseSha },
+    ];
+    const listCommits = vi.fn<GitLabClient["listCommits"]>(async (project, opts) => {
+      if (project === SETTINGS.gitopsProject) return opts.perPage === 1 ? snapshots.slice(0, 1) : snapshots;
+      const ranges: Record<string, string> = {
+        [`${previousSha}..${latestImage}`]: "EXS-1",
+        [`${baseSha}..${previousSha}`]: "EXS-2",
+      };
+      return opts.refName && ranges[opts.refName] ? [{
+        ...commit, id: opts.refName, message: ranges[opts.refName], created_at: createdAt(5),
+      }] : [];
+    });
+    const h = await host(stubGitlab({
+      getRepositoryTree: async () => [serviceFile],
+      getRawFile: async (_project, _path, ref) => (
+        `image: r/demo:${snapshots.find((snapshot) => snapshot.id === ref)?.tag ?? latestImage}`
+      ),
+      getCommit: async (_project, sha) => ({ ...commit, id: sha }),
+      getTag: async (_project, tag) => ({ name: tag, commit: { id: previousSha } }),
+      listCommits,
+    }));
+    await h.behavior.callRpc("refresh", {});
+    await h.behavior.callRpc("setMapping", { serviceKey, sourceRepo: "group/repo" });
+    await h.behavior.callRpc("refresh", {});
+
+    expect(await h.behavior.callRpc("list", {})).toMatchObject({
+      sections: [{ services: [{ tasks: [
+        { jiraKey: "EXS-1", deployment: { imageTag: latestImage, deployedAt: createdAt(0) } },
+        { jiraKey: "EXS-2", deployment: { imageTag: previousImage, deployedAt: createdAt(3) } },
+      ] }] }],
+    });
+    expect(await h.behavior.callRpc("list", { since: createdAt(2).slice(0, 10) })).toMatchObject({
+      sections: [{ services: [{ tasks: [{ jiraKey: "EXS-1" }] }] }],
+    });
+
+    listCommits.mockClear();
+    snapshots.unshift({ ...snapshots[0], id: "metadata-only" });
+    await h.behavior.callRpc("refresh", {});
+    expect(listCommits.mock.calls.every(([project]) => project === SETTINGS.gitopsProject)).toBe(true);
+    expect(await h.behavior.callRpc("list", {})).toMatchObject({
+      sections: [{ services: [{ tasks: [
+        { deployment: { id: "latest-values" } },
+        { deployment: { id: "previous-values" } },
+      ] }] }],
+    });
+  });
+
   test("ошибка Jira отклоняет refresh и сохраняет дату последнего успешного обновления", async () => {
     let jiraAvailable = false;
     const h = await host(stubGitlab({
       getRepositoryTree: async () => [serviceFile],
       getRawFile: async () => `image: r/demo:${commit.id}`,
       getCommit: async () => ({ ...commit, message: "IND2-1" }),
-      listCommits: async () => [{ ...commit, message: "IND2-1" }],
+      listCommits: async (project) => project === SETTINGS.gitopsProject ? [] : [{ ...commit, message: "IND2-1" }],
     }), {
       async getIssue() {
         if (!jiraAvailable) throw new Error("Jira request failed (401)");
@@ -272,6 +336,7 @@ describe("refresh and cached services", () => {
       getRawFile: async () => `image: r/demo:${commit.id}`,
       getCommit: async () => ({ ...commit, message: "" }),
       listCommits: async (repo) => {
+        if (repo === SETTINGS.gitopsProject) return [];
         if (repo === "group/old") {
           startReading();
           await readComplete;

@@ -130,9 +130,9 @@ export function createPlugin(factories?: Partial<ClientFactories>) {
         if (service.sourceRepo) {
           const [latest] = await gitlab.listCommits(s.gitopsProject, { path, firstParent: true, perPage: 1 });
           if (!latest) throw new Error(`В GitOps не найдена история деплоев для ${service.name}.`);
-          gitOpsHistory = { project: s.gitopsProject, path, ref: latest.id };
+          gitOpsHistory = { project: s.gitopsProject, path, tip: latest, latestOnly: true };
         }
-        const discovered = await readGitOpsService(gitlab, s.gitopsProject, path, gitOpsHistory?.ref);
+        const discovered = await readGitOpsService(gitlab, s.gitopsProject, path, gitOpsHistory?.tip.id);
         const updated = { ...service, imageTags: discovered.imageTags };
         store.upsertService(updated);
         services = [updated];
@@ -157,12 +157,24 @@ export function createPlugin(factories?: Partial<ClientFactories>) {
         const failuresBeforeService = failures.length;
         bb.realtime.publish("progress", { serviceKey: svc.key, stage: "sync" });
         try {
+          let service = svc;
+          let history = gitOpsHistory;
+          if (serviceKey === undefined) {
+            const path = `${svc.key}/values.yaml.gotmpl`;
+            const [tip] = await gitlab.listCommits(s.gitopsProject, { path, firstParent: true, perPage: 1 });
+            if (tip) {
+              const { imageTags } = await readGitOpsService(gitlab, s.gitopsProject, path, tip.id);
+              service = { ...svc, imageTags };
+              store.upsertService(service);
+              history = { project: s.gitopsProject, path, tip, latestOnly: false };
+            }
+          }
           await syncService(gitlab, jira, store, {
-            service: svc,
+            service,
             sourceRepo: svc.sourceRepo,
             periodDays: s.periodDays,
             keyPattern,
-            gitOpsHistory,
+            gitOpsHistory: history,
           });
         } catch (err) {
           recordFailure(svc.key, "sync", err);
@@ -211,7 +223,7 @@ export function createPlugin(factories?: Partial<ClientFactories>) {
             section: sec,
             services: svcs.map((svc) => ({
               ...svc,
-              tasks: store.listTasks(svc.key, since).map((t) => ({
+              tasks: store.listTaskDeployments(svc.key, since).map((t) => ({
                 serviceKey: t.serviceKey,
                 jiraKey: t.jiraKey,
                 title: t.title,
@@ -221,7 +233,8 @@ export function createPlugin(factories?: Partial<ClientFactories>) {
                 updatedAt: t.updatedAt,
                 commitSha: t.commitSha,
                 mrIid: t.mrIid,
-                deployedAt: t.deployedAt,
+                deployedAt: t.deployment?.deployedAt ?? t.deployedAt,
+                ...(t.deployment && { deployment: t.deployment }),
               })),
             })),
           })),

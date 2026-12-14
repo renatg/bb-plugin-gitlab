@@ -130,7 +130,7 @@ export interface SyncOpts {
   periodDays: number;
   keyPattern: RegExp;
   now?: Date;
-  gitOpsHistory?: { project: string; path: string; ref: string };
+  gitOpsHistory?: { project: string; path: string; tip: Commit; latestOnly: boolean };
 }
 
 async function resolveImage(
@@ -147,36 +147,111 @@ async function resolveImage(
   return null;
 }
 
-async function previousDeploySha(
+async function* olderGitOpsSnapshots(
   gitlab: GitLabClient,
   history: NonNullable<SyncOpts["gitOpsHistory"]>,
-  sourceRepo: string,
-  currentTag: string,
-  currentTags: string[],
-): Promise<string | null> {
+) {
   const perPage = 50;
   for (let page = 1; ; page += 1) {
     const commits = await gitlab.listCommits(history.project, {
-      refName: history.ref, path: history.path, firstParent: true, perPage, page,
+      refName: history.tip.id, path: history.path, firstParent: true, perPage, page,
     });
     for (const commit of commits) {
-      if (commit.id === history.ref) continue;
-      let snapshot: DiscoveredService;
+      if (commit.id === history.tip.id) continue;
       try {
-        snapshot = await readGitOpsService(gitlab, history.project, history.path, commit.id);
+        const snapshot = await readGitOpsService(gitlab, history.project, history.path, commit.id);
+        yield { commit, imageTags: snapshot.imageTags };
       } catch (error) {
-        if (error instanceof GitLabHttpError && error.status === 404) return null;
+        if (error instanceof GitLabHttpError && error.status === 404) return;
         throw error;
       }
-      if (snapshot.imageTags.length === currentTags.length &&
-          snapshot.imageTags.every((tag, index) => tag === currentTags[index])) continue;
-
-      const previous = await resolveImage(gitlab, sourceRepo, snapshot.imageTags);
-      if (!previous) return null;
-      if (previous.tag !== currentTag) return previous.sha;
     }
-    if (commits.length < perPage) return null;
+    if (commits.length < perPage) return;
   }
+}
+
+async function buildTasks(gitlab: GitLabClient, jira: JiraClient, opts: SyncOpts, commits: Commit[]) {
+  const collected = await collectTasksFromCommits(gitlab, opts.sourceRepo, commits, opts.keyPattern);
+  const tasks: PublishedTask[] = [];
+  for (const change of collected) {
+    const issue = await jira.getIssue(change.jiraKey);
+    tasks.push({
+      ...change,
+      serviceKey: opts.service.key,
+      title: issue?.summary ?? "",
+      status: issue?.status ?? "",
+      createdAt: issue?.createdAt ?? "",
+      updatedAt: issue?.updatedAt ?? "",
+    });
+  }
+  return tasks;
+}
+
+async function syncDeploymentHistory(
+  gitlab: GitLabClient,
+  jira: JiraClient,
+  store: Store,
+  opts: SyncOpts,
+  history: NonNullable<SyncOpts["gitOpsHistory"]>,
+  now: Date,
+  since: Date,
+): Promise<{ added: number }> {
+  const previousRef = history.latestOnly ? undefined : store.getSyncCursor(opts.service.key)?.gitOpsRef;
+  if (previousRef === history.tip.id) return { added: 0 };
+
+  const latestImage = await resolveImage(gitlab, opts.sourceRepo, opts.service.imageTags);
+  if (history.latestOnly && !latestImage) throw new Error("Не удалось определить коммит текущего деплоя.");
+  let current = { commit: history.tip, image: latestImage, imageTags: opts.service.imageTags };
+  let added = 0;
+  let reachedBoundary = false;
+
+  async function saveDeployment(previousSha?: string) {
+    if (!current.image || previousSha === current.image.sha) return;
+    const { tag, sha } = current.image;
+    const ref = previousSha ? `${previousSha}..${sha}` : sha;
+    const commits = await listCommitsSince(gitlab, opts.sourceRepo, ref, previousSha ? undefined : since.toISOString());
+    const tasks = await buildTasks(gitlab, jira, opts, commits);
+    store.upsertDeploymentTasks({ id: current.commit.id, imageTag: tag, deployedAt: current.commit.created_at }, tasks);
+    added += tasks.length;
+  }
+
+  for await (const snapshot of olderGitOpsSnapshots(gitlab, history)) {
+    const sameTags = snapshot.imageTags.length === current.imageTags.length &&
+      snapshot.imageTags.every((tag, index) => tag === current.imageTags[index]);
+    const previousImage = sameTags ? current.image : await resolveImage(gitlab, opts.sourceRepo, snapshot.imageTags);
+    if (previousImage?.tag !== current.image?.tag) {
+      if (!history.latestOnly && Date.parse(current.commit.created_at) < since.getTime()) {
+        reachedBoundary = true;
+        break;
+      }
+      if (history.latestOnly && !previousImage) {
+        throw new Error("В GitOps не найден тег предыдущего деплоя для сравнения.");
+      }
+      if (previousImage) await saveDeployment(previousImage.sha);
+      if (history.latestOnly) return { added };
+    }
+
+    if (snapshot.commit.id === previousRef ||
+        (!history.latestOnly && Date.parse(snapshot.commit.created_at) < since.getTime())) {
+      reachedBoundary = true;
+      break;
+    }
+    current = { ...snapshot, image: previousImage };
+  }
+
+  if (history.latestOnly) throw new Error("В GitOps не найден тег предыдущего деплоя для сравнения.");
+  if (!reachedBoundary && Date.parse(current.commit.created_at) >= since.getTime()) {
+    await saveDeployment();
+  }
+  if (latestImage) {
+    store.setSyncCursor(opts.service.key, {
+      commitSha: latestImage.sha,
+      syncedAt: now.toISOString(),
+      scanVersion: TASK_SCAN_VERSION,
+      gitOpsRef: history.tip.id,
+    });
+  }
+  return { added };
 }
 
 async function listCommitsSince(
@@ -202,64 +277,34 @@ export async function syncService(
 ): Promise<{ added: number }> {
   const now = opts.now ?? new Date();
   const since = new Date(now.getTime() - opts.periodDays * 24 * 60 * 60 * 1000);
+  if (opts.gitOpsHistory) return syncDeploymentHistory(gitlab, jira, store, opts, opts.gitOpsHistory, now, since);
 
   const resolved = await resolveImage(gitlab, opts.sourceRepo, opts.service.imageTags);
-  if (!resolved) {
-    if (opts.gitOpsHistory) throw new Error("Не удалось определить коммит текущего деплоя.");
-    return { added: 0 };
-  }
-
-  let previousSha: string | null;
-  if (opts.gitOpsHistory) {
-    previousSha = await previousDeploySha(
-      gitlab, opts.gitOpsHistory, opts.sourceRepo, resolved.tag, opts.service.imageTags,
-    );
-    if (!previousSha) throw new Error("В GitOps не найден тег предыдущего деплоя для сравнения.");
-  } else {
-    const cursor = store.getSyncCursor(opts.service.key);
-    // Курсоры старой версии требуют одного повторного прохода за настроенный период.
-    previousSha = cursor?.scanVersion === TASK_SCAN_VERSION ? cursor.commitSha : null;
-  }
+  if (!resolved) return { added: 0 };
+  const cursor = store.getSyncCursor(opts.service.key);
+  // Курсоры старой версии требуют одного повторного прохода за настроенный период.
+  const previousSha = cursor?.scanVersion === TASK_SCAN_VERSION ? cursor.commitSha : null;
   if (previousSha === resolved.sha) return { added: 0 };
 
   const ref = previousSha ? `${previousSha}..${resolved.sha}` : resolved.sha;
   let commits: Commit[];
   try {
-    commits = await listCommitsSince(gitlab, opts.sourceRepo, ref, opts.gitOpsHistory ? undefined : since.toISOString());
+    commits = await listCommitsSince(gitlab, opts.sourceRepo, ref, since.toISOString());
   } catch (error) {
     // Предыдущий SHA может стать недоступен после переписывания истории.
-    if (opts.gitOpsHistory || !previousSha || !(error instanceof GitLabHttpError) || ![400, 404].includes(error.status)) {
+    if (!previousSha || !(error instanceof GitLabHttpError) || ![400, 404].includes(error.status)) {
       throw error;
     }
     commits = await listCommitsSince(gitlab, opts.sourceRepo, resolved.sha, since.toISOString());
   }
 
-  const collected = await collectTasksFromCommits(gitlab, opts.sourceRepo, commits, opts.keyPattern);
-
-  // Обогащаем из Jira и пишем в store.
-  const tasks: PublishedTask[] = [];
-  for (const col of collected) {
-    const issue = await jira.getIssue(col.jiraKey);
-    tasks.push({
-      serviceKey: opts.service.key,
-      jiraKey: col.jiraKey,
-      title: issue?.summary ?? "",
-      status: issue?.status ?? "",
-      createdAt: issue?.createdAt ?? "",
-      updatedAt: issue?.updatedAt ?? "",
-      commitSha: col.commitSha,
-      mrIid: col.mrIid,
-      deployedAt: col.deployedAt,
-    });
-  }
+  const tasks = await buildTasks(gitlab, jira, opts, commits);
   store.upsertTasks(tasks);
-  if (!opts.gitOpsHistory) {
-    store.setSyncCursor(opts.service.key, {
-      commitSha: resolved.sha,
-      syncedAt: now.toISOString(),
-      scanVersion: TASK_SCAN_VERSION,
-    });
-  }
+  store.setSyncCursor(opts.service.key, {
+    commitSha: resolved.sha,
+    syncedAt: now.toISOString(),
+    scanVersion: TASK_SCAN_VERSION,
+  });
 
   return { added: tasks.length };
 }

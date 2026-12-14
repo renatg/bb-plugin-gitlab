@@ -91,6 +91,23 @@ describe("published_tasks", () => {
     store.upsertTasks([task({ mrIid: 12, title: "", status: "", createdAt: "", updatedAt: "" })]);
     expect(store.listTasks("k1")).toEqual([task({ mrIid: 12 })]);
   });
+
+  test("хранит повторные деплои одной версии по отдельности и удаляет их при очистке", () => {
+    const store = createStore(db);
+    const first = { id: "gitops-1", imageTag: "7f78d02d", deployedAt: "2026-01-16T00:00:00Z" };
+    const redeploy = { ...first, id: "gitops-2", deployedAt: "2026-01-20T00:00:00Z" };
+    store.upsertDeploymentTasks(first, [task({})]);
+    store.upsertDeploymentTasks(redeploy, [task({})]);
+    store.upsertDeploymentTasks(redeploy, [task({})]);
+
+    expect(store.listTaskDeployments("k1").map(({ deployment }) => deployment)).toEqual([redeploy, first]);
+    expect(store.listTasks("k1")).toHaveLength(1);
+    expect(store.listTaskDeployments("k1", "2026-01-18")).toMatchObject([{ deployment: redeploy }]);
+
+    store.clearTasks("k1");
+    store.upsertTasks([task({})]);
+    expect(store.listTaskDeployments("k1")).toEqual([task({})]);
+  });
 });
 
 describe("migrate добавление колонок", () => {

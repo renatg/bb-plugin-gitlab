@@ -5,8 +5,8 @@ import {
   Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger,
 } from "@/components/ui/dialog";
 import { Icon } from "@/components/ui/icon";
-import type { RpcContract } from "@/src/server/rpcContract";
-import type { ServiceWithTasksDto } from "@/src/server/rpcContract";
+import { Tooltip } from "@/components/ui/tooltip";
+import type { RpcContract, ServiceWithTasksDto, TaskDto } from "@/src/server/rpcContract";
 
 type Sections = { section: string; services: ServiceWithTasksDto[] }[];
 type ServiceAction =
@@ -37,6 +37,70 @@ function loadSince(): string {
   }
 }
 
+function ServiceChanges({ service }: { service: ServiceWithTasksDto }) {
+  const groups = new Map<string, { deployment: TaskDto["deployment"]; tasks: TaskDto[] }>();
+  for (const task of service.tasks) {
+    const id = task.deployment?.id ?? "";
+    let group = groups.get(id);
+    if (!group) {
+      group = { deployment: task.deployment, tasks: [] };
+      groups.set(id, group);
+    }
+    group.tasks.push(task);
+  }
+
+  return (
+    <div className="divide-y divide-border border-t border-border">
+      {[...groups].map(([id, { deployment, tasks }]) => (
+        <section key={id}>
+          <h3 className="flex flex-wrap items-baseline gap-x-3 bg-secondary/40 px-4 py-2 text-sm font-medium">
+            {deployment ? (
+              <>
+                <code className="break-all font-mono">{deployment.imageTag}</code>
+                <time dateTime={deployment.deployedAt} className="text-xs font-normal text-muted-foreground">
+                  {formatDateTime(deployment.deployedAt)}
+                </time>
+              </>
+            ) : "Версия деплоя неизвестна"}
+          </h3>
+          <ul
+            role="list"
+            aria-label={deployment ? `Задачи версии ${deployment.imageTag}` : `Задачи сервиса ${service.name}`}
+            className="divide-y divide-border"
+          >
+            {tasks.map((task) => (
+              <li key={`${task.jiraKey}-${task.commitSha}`} className="px-4 py-2 pl-8">
+                <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-sm">
+                  <a
+                    href={task.link}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="shrink-0 font-medium text-primary hover:underline"
+                  >
+                    {task.jiraKey}
+                  </a>
+                  {task.title && <span className="min-w-0 break-words">{task.title}</span>}
+                  {task.status && (
+                    <span className="rounded bg-secondary px-1.5 py-0.5 text-xs text-muted-foreground">
+                      {task.status}
+                    </span>
+                  )}
+                </div>
+                {(task.createdAt || task.updatedAt) && (
+                  <div className="mt-0.5 flex flex-wrap gap-x-3 text-xs text-muted-foreground">
+                    {task.createdAt && <span>создано {formatDate(task.createdAt)}</span>}
+                    {task.updatedAt && <span>обновлено {formatDate(task.updatedAt)}</span>}
+                  </div>
+                )}
+              </li>
+            ))}
+          </ul>
+        </section>
+      ))}
+    </div>
+  );
+}
+
 interface ServicePanelProps {
   service: ServiceWithTasksDto;
   refreshing: boolean;
@@ -56,55 +120,48 @@ function ServicePanel({
   return (
     <div>
       <div className="flex items-center">
-        <button
-          type="button"
-          aria-expanded={expanded}
-          aria-controls={panelId}
-          onClick={() => setExpanded((open) => !open)}
-          className="flex min-w-0 flex-1 items-center gap-3 py-2.5 pl-4 pr-2 text-left hover:bg-secondary/50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
-        >
-          <span
-            aria-hidden="true"
-            className={`size-1.5 shrink-0 border-r border-t border-current text-muted-foreground ${expanded ? "rotate-[135deg]" : "rotate-45"}`}
-          />
-          <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-1">
-            <span className="min-w-0 break-words text-sm font-medium">{service.name}</span>
-            {service.imageTags.map((tag) => (
-              <code key={tag} className="min-w-0 break-all rounded bg-secondary px-1.5 py-0.5 font-mono text-xs">
-                {tag}
-              </code>
-            ))}
-            <span className="basis-full text-xs text-muted-foreground">
-              {service.lastRefreshedAt ? (
-                <>Обновлён <time dateTime={service.lastRefreshedAt}>{formatDateTime(service.lastRefreshedAt)}</time></>
-              ) : "Дата обновления неизвестна"}
+        <Tooltip text={expanded ? "Свернуть список изменений" : "Развернуть список изменений"}>
+          <button
+            type="button"
+            aria-expanded={expanded}
+            aria-controls={panelId}
+            onClick={() => setExpanded((open) => !open)}
+            className="flex min-w-0 flex-1 items-center gap-3 py-2.5 pl-4 pr-2 text-left hover:bg-secondary/50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+          >
+            <span
+              aria-hidden="true"
+              className={`size-1.5 shrink-0 border-r border-t border-current text-muted-foreground ${expanded ? "rotate-[135deg]" : "rotate-45"}`}
+            />
+            <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-1">
+              <span className="min-w-0 break-words text-sm font-medium">{service.name}</span>
+              {service.imageTags.map((tag) => (
+                <code key={tag} className="min-w-0 break-all rounded bg-secondary px-1.5 py-0.5 font-mono text-xs">
+                  {tag}
+                </code>
+              ))}
+              <span className="basis-full text-xs text-muted-foreground">
+                {service.lastRefreshedAt ? (
+                  <>Обновлён <time dateTime={service.lastRefreshedAt}>{formatDateTime(service.lastRefreshedAt)}</time></>
+                ) : "Дата обновления неизвестна"}
+              </span>
             </span>
-          </span>
-          <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
-            Задач: {service.tasks.length}
-          </span>
-        </button>
+            <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+              Задач: {service.tasks.length}
+            </span>
+          </button>
+        </Tooltip>
         <Button
           type="button"
           size="sm"
           variant="ghost"
           className="w-8 shrink-0 px-0"
           aria-label={`Обновить ${service.name}`}
+          hint="Найти задачи последнего деплоя"
           aria-busy={refreshing}
           disabled={actionsDisabled}
           onClick={onRefresh}
         >
-          {refreshing ? (
-            <span
-              aria-hidden="true"
-              className="size-4 rounded-full border-2 border-current border-r-transparent motion-safe:animate-spin"
-            />
-          ) : (
-            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-              strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" className="size-4">
-              <path d="M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4" />
-            </svg>
-          )}
+          <Icon name="RefreshCw" className={refreshing ? "motion-safe:animate-spin" : undefined} />
         </Button>
         <Dialog>
           <DialogTrigger asChild>
@@ -112,12 +169,24 @@ function ServicePanel({
               type="button"
               size="sm"
               variant="ghost"
-              className="mr-2 shrink-0 px-2"
+              className="mr-2 w-8 shrink-0 px-0"
               aria-label={`Очистить задачи ${service.name}`}
+              hint="Очистить найденные задачи"
               aria-busy={clearing}
               disabled={actionsDisabled}
             >
-              Очистить
+              <svg
+                aria-hidden="true"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.75"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className="size-4"
+              >
+                <path d="M4 7h16m-14 0 1 13h10l1-13M9 7V4h6v3m-5 4v5m4-5v5" />
+              </svg>
             </Button>
           </DialogTrigger>
           <DialogContent hideCloseButton className="max-w-sm">
@@ -129,10 +198,18 @@ function ServicePanel({
             </DialogHeader>
             <DialogFooter>
               <DialogClose asChild>
-                <Button type="button" variant="secondary">Отмена</Button>
+                <Button type="button" variant="secondary" hint="Закрыть окно подтверждения">Отмена</Button>
               </DialogClose>
               <DialogClose asChild>
-                <Button type="button" variant="destructive" disabled={actionsDisabled} onClick={onClear}>Очистить</Button>
+                <Button
+                  type="button"
+                  variant="destructive"
+                  hint="Удалить задачи сервиса из кэша"
+                  disabled={actionsDisabled}
+                  onClick={onClear}
+                >
+                  Очистить
+                </Button>
               </DialogClose>
             </DialogFooter>
           </DialogContent>
@@ -150,38 +227,7 @@ function ServicePanel({
           ) : service.tasks.length === 0 ? (
             <p className="px-4 pb-3 text-xs text-muted-foreground">Задачи не найдены за период.</p>
           ) : (
-            <ul
-              role="list"
-              aria-label={`Задачи сервиса ${service.name}`}
-              className="divide-y divide-border border-t border-border"
-            >
-              {service.tasks.map((task) => (
-                <li key={`${task.jiraKey}-${task.commitSha}`} className="px-4 py-2 pl-8">
-                  <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-sm">
-                    <a
-                      href={task.link}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="shrink-0 font-medium text-primary hover:underline"
-                    >
-                      {task.jiraKey}
-                    </a>
-                    {task.title && <span className="min-w-0 break-words">{task.title}</span>}
-                    {task.status && (
-                      <span className="rounded bg-secondary px-1.5 py-0.5 text-xs text-muted-foreground">
-                        {task.status}
-                      </span>
-                    )}
-                  </div>
-                  {(task.createdAt || task.updatedAt) && (
-                    <div className="mt-0.5 flex flex-wrap gap-x-3 text-xs text-muted-foreground">
-                      {task.createdAt && <span>создано {formatDate(task.createdAt)}</span>}
-                      {task.updatedAt && <span>обновлено {formatDate(task.updatedAt)}</span>}
-                    </div>
-                  )}
-                </li>
-              ))}
-            </ul>
+            <ServiceChanges service={service} />
           )
         )}
       </div>
@@ -265,6 +311,7 @@ export function ServicesView() {
           onClick={() => void runAction({ kind: "refresh" })}
           disabled={pendingAction !== null}
           aria-busy={refreshingAll}
+          hint="Обновить все сервисы"
         >
           <Icon name="RefreshCw" className={`size-4 ${refreshingAll ? "motion-safe:animate-spin" : ""}`} />
           Обновить
@@ -286,6 +333,7 @@ export function ServicesView() {
               type="button"
               size="sm"
               variant="ghost"
+              hint="Показать задачи за весь период"
               onClick={() => {
                 onChangeSince("");
                 sinceInput.current?.focus();

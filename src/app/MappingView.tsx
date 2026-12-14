@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { useRpc } from "@get-bb/plugin-sdk/app";
 import { Button } from "@/components/ui/button";
+import { Tooltip } from "@/components/ui/tooltip";
 import type { ProjectSummaryDto, RpcContract, ServiceDto } from "@/src/server/rpcContract";
 
 function ServiceMapping({ service }: { service: ServiceDto }) {
@@ -91,6 +92,7 @@ function ServiceMapping({ service }: { service: ServiceDto }) {
           className="w-24 shrink-0 aria-busy:disabled:opacity-100"
           disabled={!query || searching || saving}
           aria-busy={searching}
+          hint="Найти репозиторий в GitLab"
         >
           {searching && (
             <span
@@ -115,16 +117,18 @@ function ServiceMapping({ service }: { service: ServiceDto }) {
         >
           {results.map((project) => (
             <li key={project.id}>
-              <button
-                type="button"
-                onClick={() => {
-                  changeRepo(project.path_with_namespace);
-                  inputRef.current?.focus();
-                }}
-                className="w-full break-all px-2 py-2 text-left font-mono text-xs hover:bg-secondary focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
-              >
-                {project.path_with_namespace}
-              </button>
+              <Tooltip text="Выбрать этот репозиторий">
+                <button
+                  type="button"
+                  onClick={() => {
+                    changeRepo(project.path_with_namespace);
+                    inputRef.current?.focus();
+                  }}
+                  className="w-full break-all px-2 py-2 text-left font-mono text-xs hover:bg-secondary focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+                >
+                  {project.path_with_namespace}
+                </button>
+              </Tooltip>
             </li>
           ))}
         </ul>
@@ -135,6 +139,7 @@ function ServiceMapping({ service }: { service: ServiceDto }) {
           type="button"
           size="sm"
           variant="secondary"
+          hint="Сохранить привязку к репозиторию"
           disabled={!query || query === savedRepo || searching || saving}
           onClick={() => void save(query)}
         >
@@ -144,6 +149,7 @@ function ServiceMapping({ service }: { service: ServiceDto }) {
           type="button"
           size="sm"
           variant="ghost"
+          hint="Удалить привязку к репозиторию"
           disabled={savedRepo === null || searching || saving}
           onClick={() => void save(null)}
         >

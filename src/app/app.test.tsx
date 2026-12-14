@@ -118,6 +118,34 @@ describe("DeployPanel", () => {
     await slot.findByText("Done");
   });
 
+  test("показывает тег или хэш и дату отдельно для каждой группы изменений", async () => {
+    const service = listResult.sections[0].services[0];
+    const task = service.tasks[0];
+    const latestDate = new Date(2026, 11, 12, 16, 0).toISOString();
+    const previousDate = new Date(2026, 11, 9, 11, 15).toISOString();
+    const slot = await render({
+      list: () => ({
+        ...listResult,
+        sections: [{
+          ...listResult.sections[0],
+          services: [{
+            ...service,
+            tasks: [
+              { ...task, deployment: { id: "gitops-2", imageTag: "7f78d02d", deployedAt: latestDate } },
+              { ...task, jiraKey: "IND2-2", deployment: { id: "gitops-1", imageTag: "2.4.0", deployedAt: previousDate } },
+            ],
+          }],
+        }],
+      }),
+    });
+    fireEvent.click(await slot.findByRole("button", { name: /^docgenerator/ }));
+    const latest = slot.getByRole("heading", { name: "7f78d02d 12.12.2026 16:00" });
+    expect(within(latest).getByText("12.12.2026 16:00").getAttribute("datetime")).toBe(latestDate);
+    expect(slot.getByRole("heading", { name: "2.4.0 09.12.2026 11:15" })).toBeTruthy();
+    expect(within(slot.getByRole("list", { name: "Задачи версии 7f78d02d" })).getByText("IND2-1")).toBeTruthy();
+    expect(within(slot.getByRole("list", { name: "Задачи версии 2.4.0" })).getByText("IND2-2")).toBeTruthy();
+  });
+
   test("сервисы изначально свёрнуты и раскрываются независимо", async () => {
     const slot = await render({});
     const service = await slot.findByRole("button", { name: /docgenerator.*687b98c9.*Задач: 1/ });
@@ -227,6 +255,18 @@ describe("DeployPanel", () => {
       serviceKey: "external-services/services/docgenerator",
     });
     expect(slot.queryByRole("link", { name: "IND2-1" })).toBeNull();
+  });
+
+  test("у иконки очистки есть доступное имя и подсказка при фокусе", async () => {
+    const slot = await render({});
+    const clearButton = await slot.findByRole("button", { name: "Очистить задачи docgenerator" });
+    expect(clearButton.querySelector("svg[aria-hidden=true]")).toBeTruthy();
+    expect(clearButton.textContent).toBe("");
+
+    await act(async () => clearButton.focus());
+    const tooltip = await slot.findByRole("tooltip");
+    expect(tooltip.textContent).toBe("Очистить найденные задачи");
+    expect(clearButton.getAttribute("aria-describedby")).toBe(tooltip.id);
   });
 
   test("переключение на вкладку «Маппинг» показывает список сервисов", async () => {

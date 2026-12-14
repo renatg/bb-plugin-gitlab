@@ -67,8 +67,15 @@ export interface PublishedTask {
   deployedAt: string;
 }
 
+export interface Deployment {
+  id: string;
+  imageTag: string;
+  deployedAt: string;
+}
+
 export interface SyncCursor {
   commitSha: string;
   syncedAt: string;
   scanVersion: number;
+  gitOpsRef?: string;
 }

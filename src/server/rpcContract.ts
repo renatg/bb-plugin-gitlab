@@ -21,6 +21,7 @@ export const taskSchema = z.object({
   commitSha: z.string(),
   mrIid: z.number().nullable(),
   deployedAt: z.string(),
+  deployment: z.object({ id: z.string(), imageTag: z.string(), deployedAt: z.string() }).optional(),
 });
 export type TaskDto = z.infer<typeof taskSchema>;
 
