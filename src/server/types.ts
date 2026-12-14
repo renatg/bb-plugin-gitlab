@@ -38,3 +38,10 @@ export interface GitProject {
   path_with_namespace: string;
   default_branch: string;
 }
+
+export interface JiraIssue {
+  key: string;
+  summary: string;
+  status: string;
+  url: string;
+}
