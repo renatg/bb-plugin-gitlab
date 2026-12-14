@@ -6,3 +6,35 @@ export interface ServiceImage {
   tag: string;
   full: string;
 }
+
+export interface TreeEntry {
+  type: "tree" | "blob";
+  path: string;
+  name: string;
+}
+
+export interface Commit {
+  id: string;
+  short_id: string;
+  title: string;
+  message: string;
+  parent_ids: string[];
+  created_at: string;
+}
+
+export interface MergeRequestSummary {
+  iid: number;
+  title: string;
+  description: string | null;
+}
+
+export interface ProjectSummary {
+  id: number;
+  path_with_namespace: string;
+}
+
+export interface GitProject {
+  id: number;
+  path_with_namespace: string;
+  default_branch: string;
+}
