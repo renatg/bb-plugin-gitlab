@@ -1,21 +1,30 @@
-Keep a todo list beside the work it belongs to, in the sidebar and in
-your agent threads.
+See the deploy state of the kubernetes deployment project at a glance: the
+current image tag or hash for every service, and the Jira tasks that have
+shipped into it.
 
 ## What you get
 
-- An **Example todos** page in the left sidebar that adds, completes, and
-  removes todos.
-- A `bb gitlab` command that does the same from a terminal.
-- Live updates, so a change made in one place reaches every open page at once.
+- A **Deploy** page in the left sidebar with two tabs:
+  - **Services** — the services of `kubernetes-india-2-dev` (the
+    `external-services` and `dedicated-services` sections, `dev` environment),
+    their image tags, and the list of published Jira tasks with a title,
+    status, and link. A **Refresh** button and a period filter re-fetch on
+    demand.
+  - **Mapping** — map each service to its source repository through GitLab
+    search, so its tasks can be resolved.
+- Read-only: the plugin never mutates anything in GitLab or Jira.
+- Incremental sync over a SQLite cache, so refreshes stay quick.
 
 ## How it works
 
-The todos live in this plugin's own storage on the BB server, one list per
-installation. Nothing leaves the machine, and the plugin needs no account, API
-key, or external service.
+The plugin talks to the GitLab REST API and the Jira REST API directly. It
+discovers services from the deploy project's `values.yaml.gotmpl` files, parses
+image tags (a git hash, a semantic version, or `latest`), and resolves each
+deployed tag to a commit. A Jira task counts as *published* when its key appears
+in the source repository's history up to that deployed commit, within the
+configured period.
 
 ## For agents
 
-The bundled skill tells an agent to read the list with `bb gitlab list`, add
-one todo at a time with `bb gitlab add`, and close finished work with
-`bb gitlab done`.
+The bundled skill explains how to read the panel, set a mapping, and what
+settings and tokens are required.
