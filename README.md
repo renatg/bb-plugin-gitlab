@@ -36,8 +36,9 @@ bb plugin install .
 - `gitlabApiUrl` (по умолчанию `https://gl-1.2pp.dev/api/v4`)
 - `gitlabToken` (secret)
 - `gitopsProject` (по умолчанию `india-2.0/infrastructure/devops/kubernetes-india-2-dev`)
-- `jiraBaseUrl`
+- `jiraBaseUrl` (по умолчанию `https://jira.2pp.dev`)
 - `jiraToken` (secret)
+- `jiraApiVersion` (по умолчанию `2` — self-hosted Jira, `rest/api/2`)
 - `jiraKeyPattern` (по умолчанию `(?:IND|IND2)-\d+`)
 - `periodDays` (по умолчанию 90)
 

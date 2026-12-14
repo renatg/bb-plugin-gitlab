@@ -30,8 +30,8 @@ git-истории default-ветки исходного репозитория 
   коммиту.
 
 Ключи извлекаются regex из сообщений коммитов и заголовков/описаний
-merge-запросов; задача обогащается из Jira (заголовок + статус) и снабжается
-ссылкой `{jiraBaseUrl}/browse/{key}`.
+merge-запросов; задача обогащается из Jira (заголовок, статус, даты
+создания/обновления) и снабжается ссылкой `{jiraBaseUrl}/browse/{key}`.
 
 Тэг `latest` (или `...-latest`) не резолвится — показывается как есть,
 задачи не считаются.
@@ -56,8 +56,9 @@ merge-запросов; задача обогащается из Jira (заго�
 - `gitlabToken` — PAT GitLab (secret).
 - `gitopsProject` — путь деплой-проекта (по умолчанию
   `india-2.0/infrastructure/devops/kubernetes-india-2-dev`).
-- `jiraBaseUrl` — базовый URL Jira.
+- `jiraBaseUrl` — базовый URL Jira (по умолчанию `https://jira.2pp.dev`).
 - `jiraToken` — токен Jira (secret).
+- `jiraApiVersion` — версия Jira REST API (по умолчанию `2`, self-hosted).
 - `jiraKeyPattern` — regex ключей Jira (по умолчанию `(?:IND|IND2)-\d+`).
 - `periodDays` — период накопленной истории в днях (по умолчанию 90).
 

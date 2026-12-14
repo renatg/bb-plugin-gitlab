@@ -17,7 +17,7 @@
     "name": "Deploy",
     "description": "Image versions and published Jira tasks per service of the kubernetes deploy project.",
     "branding": {
-      "icon": "Rocket"
+      "icon": "UploadCloud"
     },
     "server": "./server.ts",
     "app": "./app.tsx",
