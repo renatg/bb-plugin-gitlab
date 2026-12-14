@@ -4,7 +4,6 @@ import { Button } from "@/components/ui/button";
 import {
   Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger,
 } from "@/components/ui/dialog";
-import { Icon } from "@/components/ui/icon";
 import { Tooltip } from "@/components/ui/tooltip";
 import type { Environment } from "@/src/environments";
 import type { RpcContract, ServiceWithTasksDto, TaskDto } from "@/src/server/rpcContract";
@@ -15,6 +14,23 @@ type ServiceAction =
   | { kind: "clearTasks"; serviceKey: string };
 
 export const SINCE_KEY = "bb-plugin-gitlab.since";
+
+function RefreshIcon({ spinning }: { spinning: boolean }) {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.75"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={spinning ? "size-4 shrink-0 motion-safe:animate-spin" : "size-4 shrink-0"}
+    >
+      <path d="M20 12a8 8 0 1 0-2.34 5.66M20 7v5h-5" />
+    </svg>
+  );
+}
 
 function formatDate(iso: string): string {
   if (!iso) return "";
@@ -162,7 +178,7 @@ function ServicePanel({
           disabled={actionsDisabled}
           onClick={onRefresh}
         >
-          <Icon name="RotateCw" className={refreshing ? "motion-safe:animate-spin" : undefined} />
+          <RefreshIcon spinning={refreshing} />
         </Button>
         <Dialog>
           <DialogTrigger asChild>
@@ -318,7 +334,7 @@ export function ServicesView({ environment }: { environment: Environment }) {
           aria-busy={refreshingAll}
           hint="Обновить все сервисы"
         >
-          <Icon name="RotateCw" className={`size-4 ${refreshingAll ? "motion-safe:animate-spin" : ""}`} />
+          <RefreshIcon spinning={refreshingAll} />
           Обновить
         </Button>
         <div className="flex flex-wrap items-center gap-2">

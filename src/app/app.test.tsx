@@ -133,6 +133,7 @@ describe("DeployPanel", () => {
 
     // кнопка «Обновить» вызывает refresh
     const btn = await slot.findByRole("button", { name: "Обновить" });
+    expect(btn.querySelector("svg[aria-hidden=true] path")).toBeTruthy();
     btn.click();
     expect(calls).toContain("list");
   });
@@ -229,12 +230,15 @@ describe("DeployPanel", () => {
     const toggle = await slot.findByRole("button", { name: /^docgenerator/ });
     const button = slot.getByRole("button", { name: "Обновить docgenerator" });
     const other = slot.getByRole("button", { name: "Обновить nomap" });
+    const icon = button.querySelector("svg[aria-hidden=true]");
+    expect(icon?.querySelector("path")).toBeTruthy();
     fireEvent.click(button);
     await waitFor(() => expect(refresh).toHaveBeenCalledExactlyOnceWith({
       environment: "dev",
       serviceKey: "external-services/services/docgenerator",
     }));
     expect(button.getAttribute("aria-busy")).toBe("true");
+    expect(icon?.classList.contains("motion-safe:animate-spin")).toBe(true);
     expect(other.getAttribute("aria-busy")).toBe("false");
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
 
