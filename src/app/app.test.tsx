@@ -327,10 +327,16 @@ describe("DeployPanel", () => {
       setMapping,
     });
     fireEvent.click(await slot.findByRole("button", { name: "Маппинг" }));
-    const first = within(await slot.findByRole("form", { name: "docgenerator" }));
+    const mappedForm = await slot.findByRole("form", { name: "docgenerator" });
+    const first = within(mappedForm);
     const second = within(slot.getByRole("form", { name: "nomap" }));
     const firstInput = first.getByRole<HTMLInputElement>("textbox");
     const secondInput = second.getByRole<HTMLInputElement>("textbox");
+
+    expect(first.queryByRole("button", { name: "Найти" })).toBeNull();
+    expect(second.getByRole<HTMLButtonElement>("button", { name: "Найти" }).disabled).toBe(true);
+    fireEvent.submit(mappedForm);
+    expect(searchRepos).not.toHaveBeenCalled();
 
     fireEvent.change(secondInput, { target: { value: "draft" } });
     fireEvent.change(firstInput, { target: { value: " catalog " } });
@@ -351,6 +357,7 @@ describe("DeployPanel", () => {
       serviceKey: "external-services/services/docgenerator",
       sourceRepo: "group/catalog-api",
     }));
+    await waitFor(() => expect(first.queryByRole("button", { name: "Найти" })).toBeNull());
     expect(secondInput.value).toBe("draft");
   });
 

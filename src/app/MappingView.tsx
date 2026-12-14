@@ -17,6 +17,7 @@ function ServiceMapping({ service, environment }: { service: ServiceDto; environ
   const [error, setError] = useState<string | null>(null);
   const searchId = useRef(0);
   const query = repo.trim();
+  const showSearch = query !== savedRepo;
 
   function changeRepo(value: string) {
     searchId.current += 1;
@@ -27,7 +28,7 @@ function ServiceMapping({ service, environment }: { service: ServiceDto; environ
   }
 
   async function search() {
-    if (!query || searching || saving) return;
+    if (!showSearch || !query || searching || saving) return;
     const id = ++searchId.current;
     setSearching(true);
     setResults(null);
@@ -86,23 +87,25 @@ function ServiceMapping({ service, environment }: { service: ServiceDto; environ
           placeholder="Название или путь репозитория"
           className="min-w-0 flex-1 rounded-md border border-input bg-transparent px-2 py-1 font-mono text-xs"
         />
-        <Button
-          type="submit"
-          size="sm"
-          variant="secondary"
-          className="w-24 shrink-0 aria-busy:disabled:opacity-100"
-          disabled={!query || searching || saving}
-          aria-busy={searching}
-          hint="Найти репозиторий в GitLab"
-        >
-          {searching && (
-            <span
-              aria-hidden="true"
-              className="size-3.5 shrink-0 rounded-full border-2 border-current border-r-transparent motion-safe:animate-spin"
-            />
-          )}
-          {searching ? "Поиск…" : "Найти"}
-        </Button>
+        {showSearch && (
+          <Button
+            type="submit"
+            size="sm"
+            variant="secondary"
+            className="w-24 shrink-0 aria-busy:disabled:opacity-100"
+            disabled={!query || searching || saving}
+            aria-busy={searching}
+            hint="Найти репозиторий в GitLab"
+          >
+            {searching && (
+              <span
+                aria-hidden="true"
+                className="size-3.5 shrink-0 rounded-full border-2 border-current border-r-transparent motion-safe:animate-spin"
+              />
+            )}
+            {searching ? "Поиск…" : "Найти"}
+          </Button>
+        )}
       </div>
 
       <span role="status" className="sr-only">{searching ? "Поиск репозиториев…" : ""}</span>
