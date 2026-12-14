@@ -162,7 +162,7 @@ function ServicePanel({
           disabled={actionsDisabled}
           onClick={onRefresh}
         >
-          <Icon name="RefreshCw" className={refreshing ? "motion-safe:animate-spin" : undefined} />
+          <Icon name="RotateCw" className={refreshing ? "motion-safe:animate-spin" : undefined} />
         </Button>
         <Dialog>
           <DialogTrigger asChild>
@@ -318,7 +318,7 @@ export function ServicesView({ environment }: { environment: Environment }) {
           aria-busy={refreshingAll}
           hint="Обновить все сервисы"
         >
-          <Icon name="RefreshCw" className={`size-4 ${refreshingAll ? "motion-safe:animate-spin" : ""}`} />
+          <Icon name="RotateCw" className={`size-4 ${refreshingAll ? "motion-safe:animate-spin" : ""}`} />
           Обновить
         </Button>
         <div className="flex flex-wrap items-center gap-2">
