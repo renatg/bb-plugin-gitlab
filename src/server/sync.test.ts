@@ -1,0 +1,268 @@
+import { describe, expect, test } from "vitest";
+import {
+  collectTasksFromCommits,
+  discoverServices,
+  resolveDeployedCommit,
+  syncService,
+} from "./sync";
+import type { GitLabClient } from "./gitlab";
+import type { JiraClient } from "./jira";
+import type { Store } from "./store";
+import type { Commit, TreeEntry } from "./types";
+
+function makeTree(entries: Array<{ path: string; type?: "tree" | "blob" }>): TreeEntry[] {
+  return entries.map((e) => ({
+    type: e.type ?? "blob",
+    path: e.path,
+    name: e.path.split("/").pop()!,
+  }));
+}
+
+function commit(over: Partial<Commit> & { id: string }): Commit {
+  return {
+    short_id: over.id.slice(0, 8),
+    title: over.title ?? "t",
+    message: over.message ?? "",
+    parent_ids: [],
+    created_at: "2026-01-01T00:00:00Z",
+    ...over,
+  };
+}
+
+describe("discoverServices", () => {
+  test("обнаруживает сервисы только в external-services и dedicated-services", async () => {
+    const tree = makeTree([
+      { path: "external-services/services/docgenerator/values.yaml.gotmpl" },
+      { path: "external-services/services/docgenerator/other.yaml" },
+      { path: "dedicated-services/services/api/values.yaml.gotmpl" },
+      { path: "some-other/section/service/values.yaml.gotmpl" },
+      { path: "external-services/global-vars.yaml.gotmpl" },
+    ]);
+    const gitlab = {
+      getRepositoryTree: async () => tree,
+      getRawFile: async (_p: string, fp: string) =>
+        fp.includes("api")
+          ? "containers:\n  main:\n    image: r/api:4.6.2\n"
+          : "containers:\n  main:\n    image: r/doc:687b98c9\n",
+    } as unknown as GitLabClient;
+
+    const services = await discoverServices(gitlab, "india-2.0/infra/devops/kubernetes-india-2-dev");
+
+    expect(services.map((s) => s.name).sort()).toEqual(["api", "docgenerator"]);
+    const doc = services.find((s) => s.name === "docgenerator")!;
+    expect(doc.section).toBe("external-services");
+    expect(doc.imageTags).toEqual(["687b98c9"]);
+    const api = services.find((s) => s.name === "api")!;
+    expect(api.section).toBe("dedicated-services");
+    expect(api.imageTags).toEqual(["4.6.2"]);
+  });
+
+  test("каталог без values.yaml.gotmpl игнорируется", async () => {
+    const tree = makeTree([{ path: "external-services/services/empty/README.md" }]);
+    const gitlab = {
+      getRepositoryTree: async () => tree,
+      getRawFile: async () => "",
+    } as unknown as GitLabClient;
+    expect(await discoverServices(gitlab, "p")).toEqual([]);
+  });
+});
+
+describe("resolveDeployedCommit", () => {
+  test("sha возвращает как есть", async () => {
+    const gitlab = {} as GitLabClient;
+    await expect(resolveDeployedCommit(gitlab, "repo", "687b98c9")).resolves.toEqual({
+      kind: "sha",
+      sha: "687b98c9",
+    });
+  });
+
+  test("semver резолвится через getTag", async () => {
+    const gitlab = {
+      getTag: async () => ({ name: "4.6.2", commit: { id: "deadbeef" } }),
+    } as unknown as GitLabClient;
+    await expect(resolveDeployedCommit(gitlab, "repo", "4.6.2")).resolves.toEqual({
+      kind: "semver",
+      sha: "deadbeef",
+    });
+  });
+
+  test("latest возвращает kind latest", async () => {
+    const gitlab = {} as GitLabClient;
+    await expect(resolveDeployedCommit(gitlab, "repo", "latest")).resolves.toEqual({
+      kind: "latest",
+    });
+    await expect(resolveDeployedCommit(gitlab, "repo", "ind-latest")).resolves.toEqual({
+      kind: "latest",
+    });
+  });
+
+  test("getTag 404 → null", async () => {
+    const gitlab = {
+      getTag: async () => {
+        throw Object.assign(new Error("404"), { status: 404 });
+      },
+    } as unknown as GitLabClient;
+    await expect(resolveDeployedCommit(gitlab, "repo", "9.9.9")).resolves.toBeNull();
+  });
+});
+
+describe("collectTasksFromCommits", () => {
+  test("извлекает ключи из message и из MR merge-коммита", async () => {
+    const commits = [
+      commit({ id: "merge1", parent_ids: ["a", "b"], message: "Merge IND2-1" }),
+      commit({ id: "plain1", message: "fix IND-2" }),
+    ];
+    const gitlab = {
+      getMergeRequestsForCommit: async (projectId: string, sha: string) =>
+        sha === "merge1"
+          ? [{ iid: 42, title: "T IND2-9", description: "d" }]
+          : [],
+    } as unknown as GitLabClient;
+
+    const tasks = await collectTasksFromCommits(
+      gitlab,
+      "repo",
+      commits,
+      /(?:IND|IND2)-\d+/g,
+    );
+
+    const byCommit = Object.fromEntries(tasks.map((t) => [t.commitSha, t.jiraKey]));
+    expect(byCommit.plain1).toBe("IND-2");
+    // merge-коммит: ключи из message И из MR title/description
+    expect(tasks.filter((t) => t.commitSha === "merge1").map((t) => t.jiraKey).sort()).toEqual([
+      "IND2-1",
+      "IND2-9",
+    ]);
+    const mergeTask = tasks.find((t) => t.commitSha === "merge1" && t.jiraKey === "IND2-9")!;
+    expect(mergeTask.mrIid).toBe(42);
+    expect(mergeTask.deployedAt).toBe("2026-01-01T00:00:00Z");
+  });
+
+  test("дедуплицирует ключ, повторенный в message и MR", async () => {
+    const commits = [commit({ id: "m", parent_ids: ["a", "b"], message: "fix IND2-7" })];
+    const gitlab = {
+      getMergeRequestsForCommit: async () => [{ iid: 1, title: "IND2-7 again", description: null }],
+    } as unknown as GitLabClient;
+    const tasks = await collectTasksFromCommits(gitlab, "repo", commits, /IND2-\d+/g);
+    expect(tasks.filter((t) => t.jiraKey === "IND2-7").length).toBe(1);
+  });
+});
+
+describe("syncService", () => {
+  function makeStore(cursorSha: string | null) {
+    const mem = new Map<string, unknown>();
+    const tasks: unknown[] = [];
+    const store = {
+      getSyncCursor: () =>
+        cursorSha ? { commitSha: cursorSha, syncedAt: "2026-01-01T00:00:00Z" } : null,
+      setSyncCursor: (k: string, c: unknown) => void mem.set(`cursor:${k}`, c),
+      upsertTasks: (t: unknown[]) => tasks.push(...t),
+    } as unknown as Store;
+    return { store, mem, tasks };
+  }
+
+  test("полная загрузка: пустой курсор → обход от коммита, курсор выставлен", async () => {
+    const { store, mem } = makeStore(null);
+    const gitlab = {
+      listCommits: async () => [
+        commit({ id: "687b98c9", message: "fix IND2-1" }),
+        commit({ id: "aaaa1111", message: "fix IND2-3" }),
+      ],
+      getMergeRequestsForCommit: async () => [],
+    } as unknown as GitLabClient;
+    const jira = {
+      getIssue: async (key: string) => ({
+        key,
+        summary: `S ${key}`,
+        status: "Done",
+        url: `https://jira.example.com/browse/${key}`,
+      }),
+    } as unknown as JiraClient;
+
+    const result = await syncService(gitlab, jira, store as Store, {
+      service: { key: "k1", section: "external-services", name: "n", imageTags: ["687b98c9"], sourceRepo: "repo" },
+      sourceRepo: "repo",
+      periodDays: 90,
+      keyPattern: /(?:IND|IND2)-\d+/g,
+      jiraBaseUrl: "https://jira.example.com",
+    });
+
+    expect(result.added).toBe(2);
+    expect(mem.get("cursor:k1")).toEqual(expect.objectContaining({ commitSha: "687b98c9" }));
+  });
+
+  test("инкремент: задеплоенный коммит не изменился → ранний выход, 0 задач", async () => {
+    const { store, tasks, mem } = makeStore("687b98c9");
+    let listCalls = 0;
+    const gitlab = {
+      listCommits: async () => {
+        listCalls += 1;
+        return [commit({ id: "687b98c9", message: "fix IND2-1" })];
+      },
+      getMergeRequestsForCommit: async () => [],
+    } as unknown as GitLabClient;
+    const jira = { getIssue: async () => null } as unknown as JiraClient;
+
+    const result = await syncService(gitlab, jira, store as Store, {
+      service: { key: "k1", section: "s", name: "n", imageTags: ["687b98c9"], sourceRepo: "repo" },
+      sourceRepo: "repo",
+      periodDays: 90,
+      keyPattern: /IND2-\d+/g,
+      jiraBaseUrl: "https://jira.example.com",
+    });
+
+    expect(result.added).toBe(0);
+    expect(tasks).toHaveLength(0);
+    expect(listCalls).toBe(0);
+    expect(mem.get("cursor:k1")).toBeUndefined();
+  });
+
+  test("инкремент: коммит продвинулся → обрабатываются только коммиты до курсора", async () => {
+    const { store, tasks } = makeStore("aaaa1111");
+    const gitlab = {
+      listCommits: async () => [
+        commit({ id: "687b98c9", message: "fix IND2-1" }),
+        commit({ id: "aaaa1111", message: "fix IND2-3" }),
+      ],
+      getMergeRequestsForCommit: async () => [],
+    } as unknown as GitLabClient;
+    const jira = {
+      getIssue: async (key: string) => ({ key, summary: "s", status: "Done", url: `u/${key}` }),
+    } as unknown as JiraClient;
+
+    await syncService(gitlab, jira, store as Store, {
+      service: { key: "k1", section: "s", name: "n", imageTags: ["687b98c9"], sourceRepo: "repo" },
+      sourceRepo: "repo",
+      periodDays: 90,
+      keyPattern: /IND2-\d+/g,
+      jiraBaseUrl: "https://jira.example.com",
+    });
+
+    // только IND2-1 (новый коммит), IND2-3 на курсоре не обрабатывается
+    expect(tasks).toHaveLength(1);
+    expect((tasks[0] as { jiraKey: string }).jiraKey).toBe("IND2-1");
+  });
+
+  test("getIssue 404 → задача пишется с пустыми title/status и ссылкой", async () => {
+    const { store, tasks } = makeStore(null);
+    const gitlab = {
+      listCommits: async () => [commit({ id: "687b98c9", message: "fix IND2-1" })],
+      getMergeRequestsForCommit: async () => [],
+    } as unknown as GitLabClient;
+    const jira = { getIssue: async () => null } as unknown as JiraClient;
+
+    await syncService(gitlab, jira, store as Store, {
+      service: { key: "k1", section: "s", name: "n", imageTags: ["687b98c9"], sourceRepo: "repo" },
+      sourceRepo: "repo",
+      periodDays: 90,
+      keyPattern: /IND2-\d+/g,
+      jiraBaseUrl: "https://jira.example.com",
+    });
+
+    expect(tasks).toHaveLength(1);
+    const t = tasks[0] as { title: string; status: string; link: string };
+    expect(t.title).toBe("");
+    expect(t.status).toBe("");
+    expect(t.link).toBe("https://jira.example.com/browse/IND2-1");
+  });
+});
